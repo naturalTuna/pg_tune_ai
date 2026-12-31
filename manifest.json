@@ -9,9 +9,7 @@
       "min": 13,
       "max": 19
     },
-    "rpm": [
-      "python3"
-    ],
+    "rpm": [],
     "extensions": [
       "hypopg",
       "pg_hint_plan",
