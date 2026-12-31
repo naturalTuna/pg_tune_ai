@@ -1,6 +1,11 @@
 # 변경 이력
 
-버전은 `setup.py` 의 `version`, git 태그 `vX.Y.Z`, 릴리스 파일 `pgtune-X.Y.Z.tar.gz` 가 모두 같습니다.
+버전은 `setup.py` 와 `manifest.json` 의 `version`, git 태그 `vX.Y.Z`, 릴리스 파일 `pgtune-X.Y.Z.tar.gz` 가 모두 같습니다.
+
+## [0.3.1] - 2026-12-31
+
+- PostgreSQL 19 를 테스트 대상에 추가 (코드 변경 없음)
+- `manifest.json` 추가: 지원 PG 범위(13~19)와 필요한 extension → pg_project 의 `pg_download.sh` 가 읽음
 
 ## [0.3.0] - 2026-12-31
 

@@ -26,7 +26,7 @@ python3 pgtune.py --help          # 설치 없이 실행
 pip3 install .                    # 또는 설치 → pgtune 명령
 ```
 
-테스트한 대상 DB: PostgreSQL 13 ~ 18 (기준 18). 변경 이력은 [CHANGELOG.md](CHANGELOG.md).
+테스트한 대상 DB: PostgreSQL 13 ~ 19 (기준 18). 변경 이력은 [CHANGELOG.md](CHANGELOG.md).
 
 대상 DB 준비 (없으면 해당 단계만 "검증 불가" 로 표시되고 나머지는 동작)
 
@@ -118,7 +118,7 @@ PGTUNE_TEST_DSN="host=/tmp port=5432 user=postgres dbname=postgres" \
 통합 테스트는 이전 버전에서 재현됐던 사고를 그대로 시나리오로 갖고 있습니다:
 CTE DELETE 커밋, DML ANALYZE 롤백, 다중문 실행, 인덱스 DDL 인젝션,
 varchar 컬럼 후보 오인('text'), 대소문자 컬럼 누락, 표현식/partial 인덱스 중복 오탐, 완전 중복 미탐, 비밀번호 노출.
-GitHub Actions 에서 PostgreSQL 13 ~ 18 + hypopg 로 자동 실행됩니다.
+GitHub Actions 에서 PostgreSQL 13 ~ 19 + hypopg 로 자동 실행됩니다.
 
 ---
 
