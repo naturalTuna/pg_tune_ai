@@ -4,7 +4,7 @@ from setuptools import setup
 
 setup(
     name="pg_tune_ai",
-    version="0.3",
+    version="0.3.0",
     description="규칙엔진 기반 PostgreSQL 쿼리 튜닝 도구 (+ 선택적 로컬 LLM 보조)",
     python_requires=">=3.7",
     author="naturalTuna",

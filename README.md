@@ -6,7 +6,7 @@ EXPLAIN 실행계획을 **규칙엔진**으로 진단하고, 인덱스 후보는
 
 - Python 3.7+ 표준 라이브러리 + `psql` 만 사용 (pip 의존성 없음 → 폐쇄망 OK)
 - 로컬 LLM(Ollama) 으로 추가 제안을 받는 `ai` 는 **선택 기능** — Ollama 가 없어도 나머지는 그대로 동작
-- `pg_project/pg_tune` 과 같은 엔진 (이 레포가 기준)
+- [pg_project](https://github.com/naturalTuna/pg_project) 번들의 `tools/pg_tune/` 에 들어가는 도구입니다
 
 ```bash
 python3 pgtune.py tune --dsn "host=10.0.0.1 dbname=app user=postgres" --sql "SELECT ..."
@@ -17,10 +17,16 @@ python3 pgtune.py tune ... --analyze      # 실제 실행해서 시간까지 비
 
 ## 설치
 
+[Releases](https://github.com/naturalTuna/pg_tune_ai/releases) 에서 `pg_tune_ai-X.Y.Z.tar.gz` 와 `.sha256` 을 받아 서버로 옮깁니다.
+
 ```bash
+sha256sum -c pg_tune_ai-X.Y.Z.tar.gz.sha256
+tar -xzf pg_tune_ai-X.Y.Z.tar.gz && cd pg_tune_ai-X.Y.Z
 python3 pgtune.py --help          # 설치 없이 실행
 pip3 install .                    # 또는 설치 → pgtune 명령
 ```
+
+테스트한 대상 DB: PostgreSQL 13 ~ 18 (기준 18). 변경 이력은 [CHANGELOG.md](CHANGELOG.md).
 
 대상 DB 준비 (없으면 해당 단계만 "검증 불가" 로 표시되고 나머지는 동작)
 
@@ -128,7 +134,7 @@ PGTUNE_TEST_DSN="host=/tmp port=5432 user=postgres dbname=postgres" \
 통합 테스트는 이전 버전에서 재현됐던 사고를 그대로 시나리오로 갖고 있습니다:
 CTE DELETE 커밋, DML ANALYZE 롤백, 다중문 실행, LLM 재작성/설정/인덱스 DDL 인젝션,
 varchar 컬럼 후보 오인('text'), 대소문자 컬럼 누락, 표현식/partial 인덱스 중복 오탐, 완전 중복 미탐, 비밀번호 노출.
-GitHub Actions 에서 PostgreSQL 16 + hypopg 로 자동 실행됩니다.
+GitHub Actions 에서 PostgreSQL 13 ~ 18 + hypopg 로 자동 실행됩니다.
 
 ---
 
@@ -164,6 +170,14 @@ GitHub Actions 에서 PostgreSQL 16 + hypopg 로 자동 실행됩니다.
 
 (Dexter 는 이 환경에서 rubygems 접근이 막혀 실측하지 못함)
 워크로드 단위(Top N 쿼리 일괄) 분석은 아직 없음 — pg_qualstats 대비 다음 개선 후보.
+
+---
+
+## 릴리스
+
+1. `setup.py` 의 `version` 과 `CHANGELOG.md` 의 `## [X.Y.Z] - 날짜` 를 맞춰 PR 로 머지
+2. main 에서 태그 push: `git tag vX.Y.Z && git push origin vX.Y.Z`
+3. `release` 워크플로가 테스트 후 tarball 과 sha256 을 Release 에 올림
 
 ## License
 
