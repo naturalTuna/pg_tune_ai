@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgtune
-# 실제 PG + hypopg 에서 단위 / 통합 테스트 (기준 PG 18 + 13~17), 릴리스 tarball 생성 확인
+# 실제 PG + hypopg 에서 단위 / 통합 테스트 (기준 PG 18 + 13~17, 19), 릴리스 tarball 생성 확인
 name: test
 on:
   pull_request:
@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pg: [18, 17, 16, 15, 14, 13]
+        pg: [19, 18, 17, 16, 15, 14, 13]
     env:
       PG: ${{ matrix.pg }}
       PGTUNE_TEST_DSN: "host=127.0.0.1 port=5518 user=postgres password=ci-only dbname=postgres"

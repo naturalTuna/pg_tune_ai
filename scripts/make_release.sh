@@ -15,6 +15,8 @@ die() { echo "[make_release] $*" >&2; exit 1; }
 
 VER=$(sed -nE 's/^ *version="([^"]+)",$/\1/p' setup.py)
 [[ "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "setup.py version 이 X.Y.Z 형식이 아님: $VER"
+MVER=$(python3 -c 'import json; print(json.load(open("manifest.json"))["version"])')
+[[ "$MVER" == "$VER" ]] || die "manifest.json version($MVER) 이 setup.py($VER) 과 다름"
 [[ "${1:-}" == --version ]] && { echo "$VER"; exit 0; }
 DATE=$(sed -nE "s/^## \[${VER//./\\.}\] - ([0-9]{4}-[0-9]{2}-[0-9]{2})\$/\1/p" CHANGELOG.md)
 [[ -n "$DATE" ]] || die "CHANGELOG.md 에 '## [$VER] - YYYY-MM-DD' 항목이 없음"
