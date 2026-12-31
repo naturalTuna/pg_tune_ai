@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pg_tune_ai
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgtune
 # 태그 vX.Y.Z push → 테스트 → tarball + sha256 을 GitHub Release 에 업로드
 name: release
 on:
@@ -30,5 +30,5 @@ jobs:
         run: |
           # CHANGELOG 의 해당 버전 항목을 릴리스 노트로 사용
           awk -v h="## [$VER]" 'index($0,h)==1{on=1;next} /^## \[/{on=0} on' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
-          gh release create "v$VER" "dist/pg_tune_ai-$VER.tar.gz" "dist/pg_tune_ai-$VER.tar.gz.sha256" \
-            --verify-tag --title "pg_tune_ai $VER" --notes-file "$RUNNER_TEMP/notes.md"
+          gh release create "v$VER" "dist/pgtune-$VER.tar.gz" "dist/pgtune-$VER.tar.gz.sha256" \
+            --verify-tag --title "pgtune $VER" --notes-file "$RUNNER_TEMP/notes.md"

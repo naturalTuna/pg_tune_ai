@@ -1,12 +1,11 @@
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pg_tune_ai
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgtune
 """실제 PostgreSQL 통합 테스트.
 
   PGTUNE_TEST_DSN="host=/tmp port=5432 user=postgres dbname=postgres" python3 -m unittest tests.test_integration
   (없으면 건너뜀. pgtune_it 스키마를 만들고 끝나면 지움. hypopg 가 있으면 verify 테스트도 수행)
 """
-import json
 import os
 import subprocess
 import sys
@@ -21,8 +20,6 @@ import pgexec  # noqa: E402
 import sqlguard  # noqa: E402
 import tunelog  # noqa: E402
 import verifier  # noqa: E402
-from pg_tune_ai import parser as ai_parser  # noqa: E402
-from pg_tune_ai import proposal_verifier as pv  # noqa: E402
 
 DSN = os.environ.get("PGTUNE_TEST_DSN")
 
@@ -81,26 +78,6 @@ ANALYZE orders; ANALYZE victim;
         with self.assertRaises(sqlguard.SqlGuardError):
             analyzer.explain_json(self.dsn, "SELECT 1; DROP TABLE victim", analyze=False)
         self.assertEqual(self.victim_count(), 10)
-
-    def test_llm_rewrite_injection_blocked(self):
-        raw = json.dumps({"proposals": [
-            {"type": "rewrite", "sql": "SELECT * FROM orders WHERE status='A'; COMMIT; DROP TABLE victim",
-             "rationale": "x"},
-            {"type": "config", "set": {"work_mem": "64MB'; COMMIT; CREATE TABLE pwned(); --"},
-             "rationale": "y"},
-            {"type": "index", "ddl": "CREATE INDEX ON orders (status); DROP TABLE victim", "rationale": "z"},
-            {"type": "config", "set": {"work_mem": "64MB"}, "rationale": "ok"},
-            {"type": "rewrite", "sql": "SELECT id FROM orders WHERE status = 'A'", "rationale": "ok"}]})
-        props, warns = ai_parser.parse(raw)
-        self.assertEqual([p.type for p in props], ["config", "rewrite"])
-        self.assertEqual(len([w for w in warns if "보안 검사 실패" in w]), 3)
-        # 파서를 우회해서 직접 넘겨도 검증 단계에서 다시 막힘
-        bad = [ai_parser.Proposal("rewrite", "x", sql="SELECT 1; COMMIT; DROP TABLE victim"),
-               ai_parser.Proposal("config", "y", set={"work_mem": "1MB'; COMMIT; CREATE TABLE pwned(); --"})]
-        res = pv.verify_all(self.dsn, "SELECT * FROM orders WHERE status='A'", bad + props)
-        self.assertEqual([r.ok for r in res], [False, False, True, True])
-        self.assertEqual(self.victim_count(), 10)
-        self.assertEqual(q("SELECT to_regclass('pwned') IS NULL AND to_regclass('pgtune_it.pwned') IS NULL"), "t")
 
     def test_index_ddl_injection_blocked(self):
         with self.assertRaises(sqlguard.SqlGuardError):

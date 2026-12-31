@@ -1,9 +1,9 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pg_tune_ai
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgtune
 # =============================================================
 # 릴리스 tarball + sha256 생성  [naturalTuna]  (naturalTuna/pgmon 과 같은 방식)
-#   사용: bash scripts/make_release.sh            → dist/pg_tune_ai-X.Y.Z.tar.gz, .sha256
+#   사용: bash scripts/make_release.sh            → dist/pgtune-X.Y.Z.tar.gz, .sha256
 #         bash scripts/make_release.sh --version  → 버전만 출력
 #   버전은 setup.py, 파일 시각은 CHANGELOG.md 의 해당 버전 날짜를 쓴다.
 #   → 같은 내용이면 언제 어디서 만들어도 sha256 이 같음 (pg_project 의 modules.lock 과 대조하는 값)
@@ -20,7 +20,7 @@ DATE=$(sed -nE "s/^## \[${VER//./\\.}\] - ([0-9]{4}-[0-9]{2}-[0-9]{2})\$/\1/p" C
 [[ -n "$DATE" ]] || die "CHANGELOG.md 에 '## [$VER] - YYYY-MM-DD' 항목이 없음"
 [[ -z "$(git status --porcelain)" ]] || die "커밋하지 않은 변경이 있음 — 커밋 후 다시 실행"
 
-NAME="pg_tune_ai-$VER"
+NAME="pgtune-$VER"
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
 mkdir -p "$W/$NAME" dist
 # 레포 관리용 파일(.github, .gitignore, scripts)은 빼고 담는다

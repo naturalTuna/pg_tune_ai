@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pg_tune_ai
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgtune
 """
 pgexec.py  —  psql 실행 공통부
 

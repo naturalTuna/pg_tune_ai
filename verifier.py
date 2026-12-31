@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pg_tune_ai
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgtune
 """
 verifier.py  —  인덱스 후보를 hypopg로 가상 검증 (③ 단계)
 
@@ -150,7 +150,7 @@ def verify_candidate(dsn: str, sql: str, index_ddl: str,
     # capture(dict)를 넘기면 before/after 원본 플랜을 담아준다 (로그 기록용).
     # 0) hypopg 확인 — 없으면 hypopg_create_index 가 실패한 채로 EXPLAIN 만 돌아
     #    "미채택(효과 없음)" 으로 잘못 판정되므로 먼저 막는다.
-    # 형식 검사: 인덱스 정의 한 문장 / 대상 SQL 한 문장 (LLM·사용자 입력 모두)
+    # 형식 검사: 인덱스 정의 한 문장 / 대상 SQL 한 문장 (사용자 입력)
     index_ddl = sqlguard.index_ddl(index_ddl)
     sql = sqlguard.single_statement(sql)
     hs = hypopg_schema(dsn)

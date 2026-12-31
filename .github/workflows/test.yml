@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pg_tune_ai
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgtune
 # 실제 PG + hypopg 에서 단위 / 통합 테스트 (기준 PG 18 + 13~17), 릴리스 tarball 생성 확인
 name: test
 on:
@@ -46,4 +46,4 @@ jobs:
       - name: tarball 만으로 실행되는지 확인
         run: |
           tar -xzf dist/*.tar.gz -C "$RUNNER_TEMP"
-          cd "$RUNNER_TEMP" && python3 pg_tune_ai-*/pgtune.py --help
+          cd "$RUNNER_TEMP" && python3 pgtune-*/pgtune.py --help

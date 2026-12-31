@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pg_tune_ai
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgtune
 # 실행: 대상 DB 에 pg_qualstats(shared_preload_libraries) + hypopg 설치, bench/setup.sql 적재 후
 #   BENCH_DSN="host=... dbname=cmp" python3 bench/tune_vs_qualstats.py
-"""pg_tune_ai vs pg_qualstats_index_advisor — 같은 쿼리 6개, 추천 인덱스를 실제로 만들어 실행시간 비교."""
+"""pgtune vs pg_qualstats_index_advisor — 같은 쿼리 6개, 추천 인덱스를 실제로 만들어 실행시간 비교."""
 import json, os, subprocess, sys, time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -34,7 +34,7 @@ adv = json.loads(psql("SELECT pg_qualstats_index_advisor(min_filter => 50, min_s
 qs_idx = [i["ddl"] for i in adv.get("indexes", [])]
 qs_unopt = [u["qual"] for u in adv.get("unoptimised", [])]
 
-# 2) pg_tune_ai : 쿼리별 tune (hypopg 검증 통과한 것만 추천)
+# 2) pgtune : 쿼리별 tune (hypopg 검증 통과한 것만 추천)
 pt = {}
 for name, s in Q.items():
     t0 = time.time()
@@ -65,14 +65,14 @@ r_pt = measure(pt_all)
 r_qs = measure(qs_idx)
 
 print("== 추천 인덱스 ==")
-print("pg_tune_ai       :", pt_all)
+print("pgtune       :", pt_all)
 print("pg_qualstats     :", qs_idx)
 print("pg_qualstats 최적화 불가 조건:", qs_unopt)
 print()
-print(f"{'쿼리':<22}{'기준(ms)':>10}{'pg_tune_ai':>12}{'qualstats':>11}   pg_tune_ai 진단 규칙")
+print(f"{'쿼리':<22}{'기준(ms)':>10}{'pgtune':>12}{'qualstats':>11}   pgtune 진단 규칙")
 for n in Q:
     print(f"{n:<22}{base[n]:>10.2f}{r_pt[n]:>12.2f}{r_qs[n]:>11.2f}   {', '.join(pt[n]['rules']) or '-'}")
 print()
-print("pg_tune_ai 쿼리당 소요(초):", {n: v["sec"] for n, v in pt.items()})
+print("pgtune 쿼리당 소요(초):", {n: v["sec"] for n, v in pt.items()})
 json.dump({"pt": pt, "qs": qs_idx, "qs_unopt": qs_unopt, "base": base, "r_pt": r_pt, "r_qs": r_qs},
           open(os.path.join(ROOT, "bench", "tune_vs_qualstats.json"), "w"), ensure_ascii=False, indent=1)

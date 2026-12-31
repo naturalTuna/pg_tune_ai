@@ -1,11 +1,11 @@
-# pg_tune_ai — PostgreSQL 쿼리 튜닝 도구 (규칙엔진 + 실제 검증 + 선택적 로컬 LLM)
+# pgtune — PostgreSQL 쿼리 튜닝 도구 (규칙엔진 + 실제 검증)
 
 EXPLAIN 실행계획을 **규칙엔진**으로 진단하고, 인덱스 후보는 **hypopg 가상 인덱스**,
 실행계획 대안은 **pg_hint_plan**, 설정은 **같은 세션 SET** 으로 실제 검증해서
 "검증을 통과한 추천" 만 보여주는 CLI 도구입니다.
 
 - Python 3.7+ 표준 라이브러리 + `psql` 만 사용 (pip 의존성 없음 → 폐쇄망 OK)
-- 로컬 LLM(Ollama) 으로 추가 제안을 받는 `ai` 는 **선택 기능** — Ollama 가 없어도 나머지는 그대로 동작
+- AI / LLM 을 쓰지 않습니다. 같은 실행계획이면 항상 같은 진단이 나옵니다
 - [pg_project](https://github.com/naturalTuna/pg_project) 번들의 `tools/pg_tune/` 에 들어가는 도구입니다
 
 ```bash
@@ -17,11 +17,11 @@ python3 pgtune.py tune ... --analyze      # 실제 실행해서 시간까지 비
 
 ## 설치
 
-[Releases](https://github.com/naturalTuna/pg_tune_ai/releases) 에서 `pg_tune_ai-X.Y.Z.tar.gz` 와 `.sha256` 을 받아 서버로 옮깁니다.
+[Releases](https://github.com/naturalTuna/pgtune/releases) 에서 `pgtune-X.Y.Z.tar.gz` 와 `.sha256` 을 받아 서버로 옮깁니다.
 
 ```bash
-sha256sum -c pg_tune_ai-X.Y.Z.tar.gz.sha256
-tar -xzf pg_tune_ai-X.Y.Z.tar.gz && cd pg_tune_ai-X.Y.Z
+sha256sum -c pgtune-X.Y.Z.tar.gz.sha256
+tar -xzf pgtune-X.Y.Z.tar.gz && cd pgtune-X.Y.Z
 python3 pgtune.py --help          # 설치 없이 실행
 pip3 install .                    # 또는 설치 → pgtune 명령
 ```
@@ -48,7 +48,6 @@ pip3 install .                    # 또는 설치 → pgtune 명령
 | `hint` | 힌트 1개를 pg_hint_plan 으로 실험 (`--hint "HashJoin(o c)"`) |
 | `stats` | 쿼리에 쓰인 테이블 통계 / vacuum 상태 |
 | `index-check` | DB 전체 인덱스 점검 (미사용 / 중복 / INVALID / 큰 인덱스, `--exact-bloat` 실측) |
-| `ai` | 진단 + 로컬 LLM 제안 + 검증 (선택 기능) |
 
 공통 옵션: `--format json`, `--no-log`, `--analyze` / `--no-analyze`(기본),
 전역 `--statement-timeout 30s`, `--lock-timeout 5s` (서브커맨드 앞에 지정)
@@ -76,13 +75,13 @@ pip3 install .                    # 또는 설치 → pgtune 명령
 
 ## 안전장치 (운영 DB 에서 쓰기 전에 꼭 읽기)
 
-이 도구는 사용자 SQL 과 LLM 이 만든 SQL 을 `psql` 로 EXPLAIN 합니다. 그래서 아래를 강제합니다.
+이 도구는 사용자 SQL 을 `psql` 로 EXPLAIN 합니다. 그래서 아래를 강제합니다.
 
 | 위험 | 막는 방법 |
 |---|---|
 | `SELECT ...; COMMIT; DROP TABLE x` 처럼 뒤에 붙은 문장 실행 | `sqlguard` 문장 분리기(주석/문자열/`$tag$` 인식)로 **한 문장만** 허용, psql 메타명령 `\` 차단 |
 | `--analyze` 로 쿼리가 실제 실행되며 데이터 변경 | 항상 트랜잭션 안에서 실행 후 **ROLLBACK**. DML 이 아닌 문장은 **READ ONLY 트랜잭션** → `WITH d AS (DELETE ...) SELECT` 같은 숨은 쓰기는 에러로 차단 |
-| LLM 이 만든 재작성 SQL / 설정 / 인덱스 DDL | 재작성은 조회 전용만(쓰기 키워드, `nextval`·`dblink` 등 부작용 함수, `FOR UPDATE` 금지), 설정은 플래너/메모리 GUC 화이트리스트, 인덱스는 `CREATE INDEX` 형식만. 값은 전부 psql 변수(`:'v'`)로 전달 |
+| `verify` 에 넣은 인덱스 DDL | `CREATE INDEX` 한 문장 형식만 허용 |
 | 오래 도는 쿼리 / 락 대기 | `statement_timeout` 5분, `lock_timeout` 5초 기본 (`--statement-timeout` 으로 변경) |
 | 비밀번호 노출 | DSN 의 `password=` 는 argv 대신 `PGPASSWORD` 로 전달(ps 에 안 보임), 로그에는 `****` 로 마스킹, 로그 파일 0600 |
 
@@ -101,24 +100,9 @@ pip3 install .                    # 또는 설치 → pgtune 명령
 
 ---
 
-## ai 서브커맨드 (선택)
-
-```bash
-python3 pgtune.py ai --dsn "$DSN" --sql "SELECT ..." \
-          --model qwen2.5-coder:7b --host http://localhost:11434 --timeout 180
-```
-
-흐름: 규칙엔진 진단 → 진단 수치를 넣은 프롬프트 → Ollama → 응답 파싱 + **보안 검사** → **hypopg / EXPLAIN 검증** → 리포트
-
-- LLM 은 DB 에 접근하지 않습니다 (텍스트 in / out).
-- 보안 검사에 걸린 제안은 실행하지 않고 "파서 경고" 에 사유를 남깁니다.
-- 재작성(rewrite) 제안은 결과 동등성을 자동 검증하지 못합니다 — 원본과 같은 결과인지 직접 비교 필요.
-
----
-
 ## 로그
 
-기본으로 `./pgtune_log/{tune|analyze|verify|hint|ai}_{쿼리id}_{날짜}.log` 에 누적 기록 (`--no-log` 로 끔).
+기본으로 `./pgtune_log/{tune|analyze|verify|hint}_{쿼리id}_{날짜}.log` 에 누적 기록 (`--no-log` 로 끔).
 DSN 비밀번호는 마스킹, 디렉토리 0700 / 파일 0600.
 
 ---
@@ -132,7 +116,7 @@ PGTUNE_TEST_DSN="host=/tmp port=5432 user=postgres dbname=postgres" \
 ```
 
 통합 테스트는 이전 버전에서 재현됐던 사고를 그대로 시나리오로 갖고 있습니다:
-CTE DELETE 커밋, DML ANALYZE 롤백, 다중문 실행, LLM 재작성/설정/인덱스 DDL 인젝션,
+CTE DELETE 커밋, DML ANALYZE 롤백, 다중문 실행, 인덱스 DDL 인젝션,
 varchar 컬럼 후보 오인('text'), 대소문자 컬럼 누락, 표현식/partial 인덱스 중복 오탐, 완전 중복 미탐, 비밀번호 노출.
 GitHub Actions 에서 PostgreSQL 13 ~ 18 + hypopg 로 자동 실행됩니다.
 
@@ -143,7 +127,7 @@ GitHub Actions 에서 PostgreSQL 13 ~ 18 + hypopg 로 자동 실행됩니다.
 ### 실측: pg_qualstats 인덱스 추천과 비교 (`bench/`)
 같은 DB(orders 30만 행, customers 2만 행, PostgreSQL 16)에 쿼리 6개. 각 도구가 추천한 인덱스를 **실제로 만들어** 실행시간(ms, 3회 중 최소) 측정.
 
-| 쿼리 | 기준 | pg_tune_ai | pg_qualstats_index_advisor |
+| 쿼리 | 기준 | pgtune | pg_qualstats_index_advisor |
 |---|---|---|---|
 | Q1 `status = 'A'` (varchar) | 14.11 | 3.76 | 3.68 |
 | Q2 `cust_id = ? ORDER BY created_at DESC LIMIT 10` | 13.18 | 0.19 | 0.19 |
@@ -153,13 +137,13 @@ GitHub Actions 에서 PostgreSQL 13 ~ 18 + hypopg 로 자동 실행됩니다.
 | Q6 `note LIKE '%abc1%'` | 24.56 | 26.97 (진단: pg_trgm GIN 권고) | 24.46 (최적화 불가로 표시) |
 
 - 일반 B-tree 후보 4개는 두 도구 추천이 같음
-- pg_tune_ai 만: 표현식 인덱스(hypopg 검증), 규칙 진단(함수/LIKE/캐스트 등)과 쿼리 수정 권고, pg_hint_plan / SET 실험
+- pgtune 만: 표현식 인덱스(hypopg 검증), 규칙 진단(함수/LIKE/캐스트 등)과 쿼리 수정 권고, pg_hint_plan / SET 실험
 - pg_qualstats 만: **워크로드 전체**(실제 실행된 조건절 통계)를 보고 한 번에 추천, 쿼리를 하나씩 줄 필요 없음
 - 둘 다 못 함: trigram GIN 검증 (hypopg 가 GIN 미지원)
 
 ### 기능 비교
 
-| | pg_tune_ai | Dexter | pg_qualstats (+ PoWA) | explain.dalibo (pev2) |
+| | pgtune | Dexter | pg_qualstats (+ PoWA) | explain.dalibo (pev2) |
 |---|---|---|---|---|
 | 입력 | 쿼리 1건 (+ 플랜 파일) | 로그 / pg_stat_statements 워크로드 | 실행된 조건절 통계 | 플랜 1건 |
 | 인덱스 검증 | hypopg (표현식 포함) | hypopg | hypopg (PoWA) | - |
@@ -181,7 +165,7 @@ GitHub Actions 에서 PostgreSQL 13 ~ 18 + hypopg 로 자동 실행됩니다.
 
 ## License
 
-MIT License — Copyright (c) 2026 naturalTuna (https://github.com/naturalTuna/pg_tune_ai)
+MIT License — Copyright (c) 2026 naturalTuna (https://github.com/naturalTuna/pgtune)
 
 저작권 표기와 라이선스 문구(`LICENSE`)를 남기면 누구나 사용·수정·재배포할 수 있습니다.
 코드 파일 상단의 `SPDX-License-Identifier: MIT` / `Copyright (c) 2026 naturalTuna` 줄을 지우지 마세요.
