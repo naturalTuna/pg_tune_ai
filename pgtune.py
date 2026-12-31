@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pg_tune_ai
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgtune
 """
 pgtune.py  —  규칙 기반 PostgreSQL 쿼리 튜닝 (AI 없음, 표준 라이브러리 + psql 만 사용)
 
@@ -37,7 +37,6 @@ import stats_check
 import index_check
 import tunelog
 import pgexec
-from pg_tune_ai import orchestrator
 
 
 # ---------------------------------------------------------------------------
@@ -205,50 +204,6 @@ def cmd_index_check(a) -> int:
     return 0
 
 
-# ---------------------------------------------------------------------------
-# ai : 진단 → 로컬 LLM(Ollama) 제안 → 검증 (선택 기능)
-# ---------------------------------------------------------------------------
-def cmd_ai(args) -> int:
-    log = not getattr(args, "no_log", False)
-    result = orchestrator.run(
-        args.dsn, args.sql,
-        model=args.model, host=args.host,
-        analyze=args.analyze,
-        verify=not args.no_verify,
-        timeout=args.timeout,
-    )
-    report = orchestrator.format_report(result)
-
-    if args.format == "json":
-        print(json.dumps(result, ensure_ascii=False, indent=2))
-    else:
-        print(report)
-
-    # 항상 로그(ai). 순서: 진단+LLM 제안+검증 리포트 → 프롬프트 EXPLAIN → 제안별 before/after
-    if log:
-        parts = [report]
-        if result.get("plan_text"):
-            parts += ["", "=== 프롬프트에 사용된 EXPLAIN (원본 플랜) ===", result["plan_text"]]
-        # 검증된 제안별 적용 전/후 EXPLAIN
-        ver = result.get("verified", [])
-        blocks = []
-        for i, v in enumerate(ver, 1):
-            eb, ea = v.get("explain_before", ""), v.get("explain_after", "")
-            if not eb and not ea:
-                continue
-            b = [f"--- 제안 {i} [{v.get('type')}] {v.get('detail','')} ---"]
-            if eb:
-                b += ["[before]", eb]
-            if ea:
-                b += ["[after]", ea]
-            blocks.append("\n".join(b))
-        if blocks:
-            parts += ["", "=== 제안별 적용 전/후 EXPLAIN ===", ""]
-            parts.append("\n\n".join(blocks))
-        tunelog.write("ai", args.sql, "\n".join(parts), dsn=args.dsn, sql=args.sql)
-    return 0
-
-
 def build_parser():
     p = argparse.ArgumentParser(prog="pgtune", description="규칙 기반 PostgreSQL 쿼리 튜닝")
     p.add_argument("--statement-timeout", help="모든 쿼리 statement_timeout (기본 5min, 예: 30s)")
@@ -295,17 +250,6 @@ def build_parser():
     common(c, need_sql=False); c.add_argument("--min-scans", type=int, default=50)
     c.add_argument("--exact-bloat", action="store_true", help="pgstatindex 로 블로트 실측 (인덱스 전체 읽음)")
     c.set_defaults(func=cmd_index_check)
-    ai = sub.add_parser("ai", help="진단 + 로컬 LLM(Ollama) 제안 + 검증 (선택 기능)")
-    ai.add_argument("--dsn", required=True)
-    ai.add_argument("--sql", required=True)
-    ai.add_argument("--model", default=orchestrator.llm_client.DEFAULT_MODEL)
-    ai.add_argument("--host", default=orchestrator.llm_client.DEFAULT_HOST)
-    ai.add_argument("--no-verify", action="store_true", help="LLM 제안을 검증 없이 출력 (권장 안 함)")
-    ai.add_argument("--timeout", type=int, default=180, help="LLM 응답 대기 초")
-    ai.add_argument("--format", choices=["text", "json"], default="text")
-    ai.add_argument("--no-log", action="store_true")
-    analyze_opt(ai)
-    ai.set_defaults(func=cmd_ai)
     return p
 
 

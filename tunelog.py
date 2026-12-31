@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pg_tune_ai
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgtune
 """
 tunelog.py  —  pgtune 실행 로그 기록 헬퍼
 
@@ -30,7 +30,7 @@ from datetime import datetime
 LOG_DIR = "pgtune_log"
 
 # 서브커맨드 → 파일명 접두(라벨)
-KIND_LABEL = {"analyze": "analyze", "verify": "verify", "tune": "tune", "hint": "hint", "ai": "ai"}
+KIND_LABEL = {"analyze": "analyze", "verify": "verify", "tune": "tune", "hint": "hint"}
 
 
 def query_id(source: str | None) -> str:

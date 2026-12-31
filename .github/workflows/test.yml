@@ -1,23 +1,49 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgtune
+# 실제 PG + hypopg 에서 단위 / 통합 테스트 (기준 PG 18 + 13~17), 릴리스 tarball 생성 확인
 name: test
-
 on:
-  push:
   pull_request:
-
+  push:
+    branches: [main]
+  workflow_call:        # release.yml 이 태그에서 같은 검사를 다시 돌림
+permissions:
+  contents: read
 jobs:
   test:
+    name: PG ${{ matrix.pg }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: [18, 17, 16, 15, 14, 13]
+    env:
+      PG: ${{ matrix.pg }}
+      PGTUNE_TEST_DSN: "host=127.0.0.1 port=5518 user=postgres password=ci-only dbname=postgres"
     steps:
-      - uses: actions/checkout@v4
-      - name: PostgreSQL 16 + hypopg
+      - uses: actions/checkout@v6
+      - name: PostgreSQL + hypopg 설치
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q postgresql-16 postgresql-16-hypopg
-          sudo pg_ctlcluster 16 main start || true
-          sudo -u postgres psql -c "ALTER USER postgres PASSWORD 'postgres';"
-      - name: unit tests
-        run: python3 -m unittest discover -s tests -v
-      - name: integration tests
-        env:
-          PGTUNE_TEST_DSN: "host=localhost port=5432 user=postgres password=postgres dbname=postgres"
-        run: python3 -m unittest tests.test_integration -v
+          sudo apt-get install -yq postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -yq "postgresql-$PG" "postgresql-$PG-hypopg" postgresql-client-18
+          sudo pg_createcluster "$PG" ci -p 5518 --start
+          sudo -u postgres psql -p 5518 -c "ALTER USER postgres PASSWORD 'ci-only'"
+      - name: 단위 + 통합 테스트
+        run: |
+          python3 -m unittest discover -s tests -v 2>&1 | tee "$RUNNER_TEMP/test.log"
+          # hypopg / DSN 문제로 건너뛴 테스트가 있으면 통과로 치지 않음
+          ! grep -E '\.\.\. skipped' "$RUNNER_TEMP/test.log"
+        shell: bash
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - run: bash scripts/make_release.sh | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: tarball 만으로 실행되는지 확인
+        run: |
+          tar -xzf dist/*.tar.gz -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP" && python3 pgtune-*/pgtune.py --help

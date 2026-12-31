@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pg_tune_ai
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgtune
 """
 sqlguard.py  —  psql 스크립트에 들어가는 SQL 문자열 검사 (표준 라이브러리만)
 
-pg_tune 은 사용자 SQL / LLM 제안 SQL 을 psql 스크립트에 끼워 EXPLAIN 한다.
+pgtune 은 사용자 SQL 을 psql 스크립트에 끼워 EXPLAIN 한다.
 psql 은 ';' 뒤의 문장도 전부 실행하므로, 끼워 넣기 전에 반드시 여기서 검사한다.
 
   split_statements(sql)   주석 / 문자열 / 따옴표 식별자 / $tag$ 를 고려해 문장 분리
@@ -13,7 +13,7 @@ psql 은 ';' 뒤의 문장도 전부 실행하므로, 끼워 넣기 전에 반�
   first_keyword(sql)      주석 / 여는 괄호를 건너뛴 첫 키워드 (대문자)
   is_dml(sql)             INSERT / UPDATE / DELETE / MERGE 인지
   readonly_query(sql)     SELECT / WITH / VALUES / TABLE 이고 데이터 변경 키워드가 없는지
-  guc_setting(name, val)  LLM 이 제안한 설정이 화이트리스트에 있는지 + 값 형식 확인
+  guc_setting(name, val)  플래너 / 메모리 설정이 화이트리스트에 있는지 + 값 형식 확인
   index_ddl(ddl)          CREATE INDEX 한 문장인지 형식 확인
   quote_ident / qualify   식별자 쿼팅
   mask_dsn(dsn)           로그용 비밀번호 마스킹
@@ -156,7 +156,7 @@ def is_dml(sql: str) -> bool:
 
 
 def readonly_query(sql: str) -> str:
-    """LLM 재작성 SQL 처럼 '조회 전용' 이어야 하는 문장 검사. 통과하면 정리된 문장 반환."""
+    """'조회 전용' 이어야 하는 문장 검사. 통과하면 정리된 문장 반환."""
     s = single_statement(sql)
     if first_keyword(s) not in {"SELECT", "WITH", "VALUES", "TABLE"}:
         raise SqlGuardError(f"조회문만 허용 (첫 키워드 {first_keyword(s) or '없음'})")
@@ -173,7 +173,7 @@ def readonly_query(sql: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# 설정(GUC) — LLM 이 제안할 수 있는 것만
+# 설정(GUC) — 실험에 쓸 수 있는 것만
 # ---------------------------------------------------------------------------
 _MEM = re.compile(r"^\d{1,7}\s*(kB|MB|GB)?$", re.I)
 _NUM = re.compile(r"^\d+(\.\d+)?$")
