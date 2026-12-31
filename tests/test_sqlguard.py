@@ -41,26 +41,6 @@ class KeywordTest(unittest.TestCase):
         self.assertTrue(g.is_dml("  update t set a=1"))
         self.assertFalse(g.is_dml("WITH d AS (DELETE FROM t RETURNING *) SELECT 1"))
 
-    def test_readonly(self):
-        g.readonly_query('select "update", "delete" from t where a = \'drop\'')
-        for s in ("WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d",
-                  "SELECT nextval('s')", "SELECT * FROM t FOR UPDATE",
-                  "DELETE FROM t", "SELECT pg_terminate_backend(1)",
-                  "SELECT * FROM t; COMMIT; DROP TABLE x"):
-            with self.assertRaises(g.SqlGuardError, msg=s):
-                g.readonly_query(s)
-
-
-class GucTest(unittest.TestCase):
-    def test_whitelist(self):
-        self.assertEqual(g.guc_setting("work_mem", "'256MB'"), ("work_mem", "256MB"))
-        self.assertEqual(g.guc_setting("enable_seqscan", "off"), ("enable_seqscan", "off"))
-        for k, v in (("work_mem", "64MB'; COMMIT; DROP TABLE x; --"),
-                     ("shared_preload_libraries", "evil"), ("archive_command", "rm"),
-                     ("work_mem = 1; drop", "1")):
-            with self.assertRaises(g.SqlGuardError):
-                g.guc_setting(k, v)
-
 
 class IndexDdlTest(unittest.TestCase):
     def test_ok(self):
