@@ -53,6 +53,12 @@ class LangTest(unittest.TestCase):
         finally:
             lang.current = "ko"
 
+    def test_help_follows_locale(self):
+        for env, args, korean in (({"LC_ALL": "C"}, [], False), ({"LANG": "C.UTF-8"}, [], True),
+                                  ({"LANG": "C.UTF-8"}, ["--lang", "en"], False), ({"LC_ALL": "C"}, ["--lang", "ko"], True)):
+            r = run("health", "--help", *args, **env)
+            self.assertEqual(bool(KO.search(r.stdout.decode("utf-8"))), korean, (env, args))
+
     def test_every_error_is_translated(self):
         """raise 에 한국어만 쓰면 걸림 (lang.t 로 감쌀 것)."""
         import ast

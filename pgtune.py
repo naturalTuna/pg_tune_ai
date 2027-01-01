@@ -605,7 +605,8 @@ def build_parser():
 
 
 def main() -> int:
-    args = build_parser().parse_args(lang.setup(sys.argv[1:]))
+    argv = lang.setup(sys.argv[1:])        # 도움말을 만들기 전에 언어부터 정함
+    args = build_parser().parse_args(argv)
     pgexec.set_timeouts(args.statement_timeout, args.lock_timeout)
     try:
         path = args.rules or os.environ.get("PGTUNE_RULES")
