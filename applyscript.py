@@ -14,6 +14,7 @@ import hashlib
 import os
 import re
 
+import lang
 import effect
 import sqlguard
 import workload
@@ -34,7 +35,7 @@ def build(r: dict, pick: list | None = None, with_cleanup: bool = False) -> tupl
     """(적용 SQL, 되돌리기 SQL)"""
     known = {x["priority"] for x in r["indexes"]}
     if pick and set(pick) - known:
-        raise ValueError(f"없는 추천 번호: {', '.join(map(str, sorted(set(pick) - known)))}")
+        raise ValueError(lang.t(f"없는 추천 번호: {', '.join(map(str, sorted(set(pick) - known)))}", f"no such recommendation: {', '.join(map(str, sorted(set(pick) - known)))}"))
     chosen = [x for x in r["indexes"] if not pick or x["priority"] in pick]
     head = [f"-- pgtune workload {r['generated_at']} / {r['database']} (PostgreSQL {r['server_version']})"]
     up = head + ["-- 적용 스크립트. 내용을 검토한 뒤 실행:  psql -d " + r["database"] + " -f <이 파일>",
@@ -78,7 +79,7 @@ def build(r: dict, pick: list | None = None, with_cleanup: bool = False) -> tupl
             down.append(f"-- {c['index']} 를 지웠다면: {c['definition']};")
         up.append("")
     if not names and not r.get("statistics"):
-        raise ValueError("적용할 추천이 없음")
+        raise ValueError(lang.t("적용할 추천이 없음", "no recommendation to apply"))
     return "\n".join(up), "\n".join(down) + "\n"
 
 
@@ -87,7 +88,7 @@ def write(path: str, out: str, pick: list | None, with_cleanup: bool, force: boo
     stem = out[:-4] if out.lower().endswith(".sql") else out
     files = (stem + ".sql", stem + "_rollback.sql")
     if not force and any(os.path.exists(f) for f in files):
-        raise RuntimeError(f"{' 또는 '.join(files)} 가 이미 있음 — 다른 이름을 쓰거나 --force")
+        raise RuntimeError(lang.t(f"{' 또는 '.join(files)} 가 이미 있음 — 다른 이름을 쓰거나 --force", f"{' or '.join(files)} already exists - use another name or --force"))
     for f, text in zip(files, (up, down)):
         fd = os.open(f, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as h:

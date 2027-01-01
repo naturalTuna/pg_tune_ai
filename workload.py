@@ -22,6 +22,7 @@ import re
 import uuid
 from datetime import datetime, timezone
 
+import lang
 import analyzer
 import extstats
 import index_check
@@ -80,9 +81,9 @@ def check_version(num: int) -> str | None:
     """지원보다 낮으면 오류, 높으면 경고 문구. 범위 안이면 None."""
     major = num // 10000
     if major < PG_MIN:
-        raise RuntimeError(f"PostgreSQL {major} 은 지원하지 않음 (지원: {PG_MIN} ~ {PG_MAX})")
+        raise RuntimeError(lang.t(f"PostgreSQL {major} 은 지원하지 않음 (지원: {PG_MIN} ~ {PG_MAX})", f"PostgreSQL {major} is not supported (supported: {PG_MIN} to {PG_MAX})"))
     if major > PG_MAX:
-        return f"PostgreSQL {major} 은 테스트하지 않은 버전 (지원: {PG_MIN} ~ {PG_MAX}) — 결과가 정확하지 않을 수 있음"
+        return lang.t(f"PostgreSQL {major} 은 테스트하지 않은 버전 (지원: {PG_MIN} ~ {PG_MAX}) — 결과가 정확하지 않을 수 있음", f"PostgreSQL {major} is untested (supported: {PG_MIN} to {PG_MAX}) - results may be inaccurate")
     return None
 
 
@@ -120,8 +121,8 @@ def fetch_top(dsn: str, db: str, top: int, sort: str, min_calls: int) -> dict:
     sch = pgexec.run_psql(dsn, "SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace "
                                "WHERE e.extname = 'pg_stat_statements';").strip()
     if not sch:
-        raise RuntimeError("pg_stat_statements 가 접속한 DB 에 없음 — 접속 DB 에서 "
-                           "CREATE EXTENSION pg_stat_statements; (shared_preload_libraries 등록과 재시작도 필요)")
+        raise RuntimeError(lang.t("pg_stat_statements 가 접속한 DB 에 없음 — 접속 DB 에서 "
+                           "CREATE EXTENSION pg_stat_statements; (shared_preload_libraries 등록과 재시작도 필요)", "pg_stat_statements is not installed in the connected database - run CREATE EXTENSION pg_stat_statements; there (shared_preload_libraries and a restart are also needed)"))
     view = f"{sqlguard.quote_ident(sch)}.pg_stat_statements"
     sql = f"""
 WITH s AS (
@@ -145,7 +146,7 @@ SELECT json_build_object(
                                                      "pgtune_lim": max(top * 10, 500)}))
     except RuntimeError as e:
         if "total_exec_time" in str(e):
-            raise RuntimeError("pg_stat_statements 버전이 오래됨 — ALTER EXTENSION pg_stat_statements UPDATE; 후 다시 실행")
+            raise RuntimeError(lang.t("pg_stat_statements 버전이 오래됨 — ALTER EXTENSION pg_stat_statements UPDATE; 후 다시 실행", "pg_stat_statements is outdated - run ALTER EXTENSION pg_stat_statements UPDATE; and try again"))
         raise
     rows, system = [], 0
     for r in data["rows"]:
@@ -163,7 +164,7 @@ SELECT json_build_object(
         if len(rows) == top:
             break
     if not rows and data["hidden"]:
-        raise RuntimeError("다른 계정의 쿼리가 보이지 않음 — GRANT pg_read_all_stats TO <접속 계정>; 이 필요")
+        raise RuntimeError(lang.t("다른 계정의 쿼리가 보이지 않음 — GRANT pg_read_all_stats TO <접속 계정>; 이 필요", "queries of other roles are not visible - GRANT pg_read_all_stats TO <login role>; is needed"))
     try:
         since = pgexec.run_psql(dsn, f"SELECT stats_reset FROM {view}_info;").strip() or None     # PG14+
     except RuntimeError:

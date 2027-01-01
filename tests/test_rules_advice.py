@@ -160,7 +160,7 @@ class AdviceIntegrationTest(unittest.TestCase):
         r = self.cli("hint", "--dsn", self.dsn, "--sql", Q, "--advice", "SEQ_SCAN(c)", "--format", "json")
         if not self.new:
             self.assertEqual(r.returncode, 1)
-            self.assertIn("PG19 부터", r.stderr)
+            self.assertIn("PG19", r.stderr)
             return
         self.assertEqual(r.returncode, 0, r.stderr)
         x = json.loads(r.stdout)

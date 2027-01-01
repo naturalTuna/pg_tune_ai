@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import re
 
+import lang
 import pgexec
 import sqlguard
 
@@ -60,10 +61,10 @@ def collect(dsn: str, others: list | None = None) -> dict:
         except RuntimeError as e:
             if i == 0:
                 raise
-            raise RuntimeError(f"--node {sqlguard.mask_dsn(others[i - 1])} 접속 실패: {e}")
+            raise RuntimeError(lang.t(f"--node {sqlguard.mask_dsn(others[i - 1])} 접속 실패: {e}", f"--node {sqlguard.mask_dsn(others[i - 1])} connection failed: {e}"))
         if seen and (n["sysid"], n["db"]) != (seen[0]["sysid"], seen[0]["db"]):
-            raise RuntimeError(f"--node {n['node']} 은 같은 클러스터의 같은 DB 가 아님 "
-                               "(물리 복제 노드만 합칠 수 있음. 논리 복제 대상은 인덱스가 따로 관리됨)")
+            raise RuntimeError(lang.t(f"--node {n['node']} 은 같은 클러스터의 같은 DB 가 아님 "
+                               "(물리 복제 노드만 합칠 수 있음. 논리 복제 대상은 인덱스가 따로 관리됨)", f"--node {n['node']} is not the same database of the same cluster (only physical replication nodes can be combined)"))
         if all(n["started"] != s["started"] for s in seen):
             seen.append(n)
     by_node, scans = {}, {}

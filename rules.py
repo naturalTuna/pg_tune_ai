@@ -28,6 +28,7 @@ import hashlib
 import importlib
 import json
 import re
+import lang
 
 FORMAT = 1
 SEVERITIES = ("high", "medium", "low", "info")
@@ -110,49 +111,49 @@ def _number(v) -> bool:
 def validate(d) -> list:
     """잘못된 것들의 설명. 비어 있으면 정상."""
     if not isinstance(d, dict) or d.get("format") != FORMAT:
-        return [f"format 이 {FORMAT} 이어야 함"]
-    bad = [f"알 수 없는 항목: {k}" for k in set(d) - {"format", "version", "thresholds", "disabled", "plan_rules"}]
+        return [lang.t(f"format 이 {FORMAT} 이어야 함", f"format must be {FORMAT}")]
+    bad = [lang.t(f"알 수 없는 항목: {k}", f"unknown item: {k}") for k in set(d) - {"format", "version", "thresholds", "disabled", "plan_rules"}]
     th = d.get("thresholds", {})
     if not isinstance(th, dict):
-        bad, th = bad + ["thresholds 는 객체여야 함"], {}
+        bad, th = bad + [lang.t("thresholds 는 객체여야 함", "thresholds must be an object")], {}
     for k, v in th.items():
         if k not in THRESHOLDS:
-            bad.append(f"알 수 없는 기준값: {k}")
+            bad.append(lang.t(f"알 수 없는 기준값: {k}", f"unknown threshold: {k}"))
         elif not _number(v) or v < 0:
-            bad.append(f"{k}: 0 이상의 숫자여야 함")
+            bad.append(lang.t(f"{k}: 0 이상의 숫자여야 함", f"{k}: must be a number, 0 or greater"))
         elif isinstance(defaults()[k], int) and int(v) != v:
-            bad.append(f"{k}: 정수여야 함")
+            bad.append(lang.t(f"{k}: 정수여야 함", f"{k}: must be an integer"))
     rules_, ids = d.get("plan_rules", []), set()
     if not isinstance(rules_, list):
-        bad, rules_ = bad + ["plan_rules 는 배열이어야 함"], []
+        bad, rules_ = bad + [lang.t("plan_rules 는 배열이어야 함", "plan_rules must be an array")], []
     for i, r in enumerate(rules_, 1):
         if not isinstance(r, dict):
-            bad.append(f"plan_rules {i}번: 객체여야 함")
+            bad.append(lang.t(f"plan_rules {i}번: 객체여야 함", f"plan_rules #{i}: must be an object"))
             continue
         rid = r.get("id")
-        where = f"plan_rules {i}번 ({rid})"
+        where = lang.t(f"plan_rules {i}번 ({rid})", f"plan_rules #{i} ({rid})")
         if not isinstance(rid, str) or not re.fullmatch(r"[a-z][a-z0-9_]*", rid):
-            bad.append(f"{where}: id 는 영문 소문자, 숫자, _ 만")
+            bad.append(lang.t(f"{where}: id 는 영문 소문자, 숫자, _ 만", f"{where}: id allows only lowercase letters, digits and _"))
         elif rid in known_rules() or rid in ids:
-            bad.append(f"{where}: 이미 있는 이름")
+            bad.append(lang.t(f"{where}: 이미 있는 이름", f"{where}: name already exists"))
         ids.add(rid if isinstance(rid, str) else None)
-        bad += [f"{where}: 알 수 없는 항목 {k}" for k in set(r) - {"id", "severity", "pg_min", "pg_max", "when", "message", "suggestion"}]
+        bad += [lang.t(f"{where}: 알 수 없는 항목 {k}", f"{where}: unknown item {k}") for k in set(r) - {"id", "severity", "pg_min", "pg_max", "when", "message", "suggestion"}]
         if r.get("severity") not in SEVERITIES:
-            bad.append(f"{where}: severity 는 {', '.join(SEVERITIES)} 중 하나")
-        bad += [f"{where}: {k} 가 필요함" for k in ("message", "suggestion") if not isinstance(r.get(k), str) or not r.get(k)]
-        bad += [f"{where}: {k} 는 메이저 버전 숫자" for k in ("pg_min", "pg_max") if k in r and not isinstance(r[k], int)]
+            bad.append(lang.t(f"{where}: severity 는 {', '.join(SEVERITIES)} 중 하나", f"{where}: severity must be one of {', '.join(SEVERITIES)}"))
+        bad += [lang.t(f"{where}: {k} 가 필요함", f"{where}: {k} is required") for k in ("message", "suggestion") if not isinstance(r.get(k), str) or not r.get(k)]
+        bad += [lang.t(f"{where}: {k} 는 메이저 버전 숫자", f"{where}: {k} must be a major version number") for k in ("pg_min", "pg_max") if k in r and not isinstance(r[k], int)]
         when = r.get("when")
         if not isinstance(when, list) or not when:
-            bad.append(f"{where}: when 에 조건이 하나 이상 필요함")
+            bad.append(lang.t(f"{where}: when 에 조건이 하나 이상 필요함", f"{where}: when needs at least one condition"))
             continue
         for w in when:
             if not isinstance(w, dict) or not isinstance(w.get("field"), str) or w.get("op") not in _OPS or ("value" not in w and w["op"] != "exists"):
-                bad.append(f"{where}: 조건은 field, op({' '.join(_OPS)}), value")
+                bad.append(lang.t(f"{where}: 조건은 field, op({' '.join(_OPS)}), value", f"{where}: a condition needs field, op({' '.join(_OPS)}), value"))
     dis = d.get("disabled", [])
     if not isinstance(dis, list):
-        bad.append("disabled 는 배열이어야 함")
+        bad.append(lang.t("disabled 는 배열이어야 함", "disabled must be an array"))
     else:
-        bad += [f"disabled: 없는 규칙 {x}" for x in dis if x not in known_rules() and x not in ids]
+        bad += [lang.t(f"disabled: 없는 규칙 {x}", f"disabled: no such rule {x}") for x in dis if x not in known_rules() and x not in ids]
     return bad
 
 
@@ -163,10 +164,10 @@ def load(path: str) -> None:
     try:
         d = json.loads(raw.decode("utf-8"))
     except ValueError as e:
-        raise ValueError(f"규칙 파일 {path}: JSON 이 아님 ({e})")
+        raise ValueError(lang.t(f"규칙 파일 {path}: JSON 이 아님 ({e})", f"rules file {path}: not JSON ({e})"))
     bad = validate(d)
     if bad:
-        raise ValueError(f"규칙 파일 {path}:\n  - " + "\n  - ".join(bad))
+        raise ValueError(lang.t(f"규칙 파일 {path}:\n  - ", f"rules file {path}:\n  - ") + "\n  - ".join(bad))
     reset()
     _defaults.update(current())
     for k, v in d.get("thresholds", {}).items():

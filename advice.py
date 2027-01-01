@@ -18,6 +18,7 @@ advice.py  —  PG19 의 pg_plan_advice (contrib 기본 포함) 로 실행계획
 from __future__ import annotations
 import re
 
+import lang
 import analyzer
 import pgexec
 import sqlguard
@@ -29,23 +30,23 @@ LOAD = "LOAD 'pg_plan_advice';"
 def available(dsn: str, num: int) -> tuple:
     """(쓸 수 있는지, 못 쓰는 이유)"""
     if num < PG_MIN:
-        return False, "pg_plan_advice 는 PG19 부터"
+        return False, lang.t("pg_plan_advice 는 PG19 부터", "pg_plan_advice needs PG19 or later")
     try:
         pgexec.run_psql(dsn, LOAD)
         return True, ""
     except RuntimeError as e:
         msg = str(e)
         if "permission denied" in msg or "not allowed" in msg or "superuser" in msg:
-            return False, "LOAD 'pg_plan_advice' 권한 없음 — superuser 로 실행하거나 session_preload_libraries 에 추가"
+            return False, lang.t("LOAD 'pg_plan_advice' 권한 없음 — superuser 로 실행하거나 session_preload_libraries 에 추가", "no permission to LOAD 'pg_plan_advice' - run as superuser or add it to session_preload_libraries")
         if "could not access file" in msg:
-            return False, "pg_plan_advice 미설치 — postgresql-contrib 패키지 확인"
+            return False, lang.t("pg_plan_advice 미설치 — postgresql-contrib 패키지 확인", "pg_plan_advice is not installed - check the postgresql-contrib package")
         return False, msg.strip().splitlines()[-1]
 
 
 def check(text: str) -> str:
     """우리가 만든 것이든 사용자가 준 것이든 advice 문법에 쓰는 글자만 허용."""
     if not text or not re.fullmatch(r"[\w\s(){}#/@.$\"]+", text):
-        raise sqlguard.SqlGuardError("advice 에 쓸 수 없는 글자가 있음")
+        raise sqlguard.SqlGuardError(lang.t("advice 에 쓸 수 없는 글자가 있음", "advice contains characters that are not allowed"))
     return text
 
 
@@ -99,7 +100,7 @@ def from_plan(plan: dict) -> str:
         if t in _SCAN or t in _LEAF:
             name = sqlguard.quote_ident(n.get("Alias") or n.get("Relation Name") or "")
             if not name or name in seen:
-                raise Unsupported("별칭이 없거나 겹침")
+                raise Unsupported(lang.t("별칭이 없거나 겹침", "missing or duplicate alias"))
             seen.append(name)
             if t in _SCAN:
                 idx = f" {sqlguard.quote_ident(n['Index Name'])}" if t.startswith("Index") else ""
@@ -120,7 +121,7 @@ def from_plan(plan: dict) -> str:
                 gathered.extend(names)
                 out.append(f"{'GATHER' if t == 'Gather' else 'GATHER_MERGE'}({names[0] if len(names) == 1 else '(' + ' '.join(names) + ')'})")
             return tree
-        raise Unsupported(f"{t} 이 있는 계획은 옮길 수 없음")
+        raise Unsupported(lang.t(f"{t} 이 있는 계획은 옮길 수 없음", f"plans containing {t} cannot be converted"))
 
     tree = go(plan, False)
     if isinstance(tree, list):

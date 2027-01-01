@@ -20,6 +20,7 @@ import json
 from dataclasses import dataclass, asdict, field
 from typing import Optional
 
+import lang
 import advice
 import analyzer
 
@@ -48,9 +49,9 @@ def hint_available(dsn: str) -> tuple:
     except RuntimeError as e:
         msg = str(e).splitlines()[-1]
         if "permission denied" in msg or "superuser" in msg or "is not allowed" in msg:
-            return False, "LOAD 'pg_hint_plan' 권한 없음 — 튜닝 실행 계정을 superuser(postgres) 로"
+            return False, lang.t("LOAD 'pg_hint_plan' 권한 없음 — 튜닝 실행 계정을 superuser(postgres) 로", "no permission to LOAD 'pg_hint_plan' - run as superuser (postgres)")
         if "could not access file" in msg or "No such file" in msg:
-            return False, "pg_hint_plan 미설치 — 패키지 extension 빌드 확인 (installer extensions)"
+            return False, lang.t("pg_hint_plan 미설치 — 패키지 extension 빌드 확인 (installer extensions)", "pg_hint_plan is not installed - install the package or build the extension")
         return False, msg
 
 

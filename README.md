@@ -62,6 +62,7 @@ pip3 install .                    # 또는 설치 → pgtune 명령
 | `index-check` | DB 전체 인덱스 점검 (미사용 / 중복 / INVALID / 큰 인덱스, `--exact-bloat` 실측) |
 
 공통 옵션: `--format json` (형식: [docs/json.md](docs/json.md)). 전역 `--version`, `--statement-timeout 30s`, `--lock-timeout 5s` (서브커맨드 앞에 지정)
+화면 언어: 오류, 안내, `--help` 는 로케일이 UTF-8 이면 한국어, 아니면 영어 (`--lang ko|en` 또는 `PGTUNE_LANG`). 리포트 본문은 한국어만 있으므로 UTF-8 터미널에서 보거나 파일로 저장해서 볼 것
 
 ### 워크로드 진단 (`workload`)
 

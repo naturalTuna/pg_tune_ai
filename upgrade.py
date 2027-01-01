@@ -22,6 +22,7 @@ import json
 import os
 from datetime import datetime, timezone
 
+import lang
 import advice as plan_advice
 import analyzer
 import pgexec
@@ -91,9 +92,9 @@ def load_snapshot(path: str) -> dict:
     with open(path, encoding="utf-8") as f:
         d = json.load(f)
     if not isinstance(d, dict) or d.get("kind") != SNAPSHOT_KIND:
-        raise ValueError(f"{path}: pgtune snapshot 파일이 아님")
+        raise ValueError(lang.t(f"{path}: pgtune snapshot 파일이 아님", f"{path}: not a pgtune snapshot file"))
     if d.get("schema_version") != SCHEMA_VERSION:
-        raise ValueError(f"{path}: snapshot 형식 버전 {d.get('schema_version')} 은 지원하지 않음 (지원: {SCHEMA_VERSION})")
+        raise ValueError(lang.t(f"{path}: snapshot 형식 버전 {d.get('schema_version')} 은 지원하지 않음 (지원: {SCHEMA_VERSION})", f"{path}: unsupported snapshot format version {d.get('schema_version')} (supported: {SCHEMA_VERSION})"))
     return d
 
 
@@ -115,7 +116,7 @@ def snapshot(dsn: str, db: str | None = None, top: int = 100, sort: str = "total
             # 파일에서 온 쿼리도 같은 검사를 거친다: 한 문장, SELECT / DML 만
             sql = sqlguard.single_statement(r["query"])
             if sqlguard.first_keyword(sql) not in workload._TARGET:
-                raise sqlguard.SqlGuardError("SELECT / INSERT / UPDATE / DELETE / MERGE 가 아님")
+                raise sqlguard.SqlGuardError(lang.t("SELECT / INSERT / UPDATE / DELETE / MERGE 가 아님", "not SELECT / INSERT / UPDATE / DELETE / MERGE"))
             if workload.has_params(sql):
                 sql = workload.fix_typed_params(sql, info["num"])
                 sql = workload.infer_limit(sql, r.get("rows") or 0, r.get("calls") or 0) or sql
@@ -138,7 +139,7 @@ def save(path: str, data: dict, force: bool = False) -> None:
     try:
         fd = os.open(path, flags, 0o600)
     except FileExistsError:
-        raise RuntimeError(f"{path} 가 이미 있음 — 다른 이름을 쓰거나 --force")
+        raise RuntimeError(lang.t(f"{path} 가 이미 있음 — 다른 이름을 쓰거나 --force", f"{path} already exists - use another name or --force"))
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=1)
 

@@ -18,6 +18,7 @@ import json
 import os
 from datetime import datetime, timezone
 
+import lang
 import effect
 import pgexec
 import sqlguard
@@ -37,7 +38,7 @@ def capture(dsn: str, db: str | None = None) -> dict:
     sch = pgexec.run_psql(dsn, "SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace "
                                "WHERE e.extname = 'pg_stat_statements';").strip()
     if not sch:
-        raise RuntimeError("pg_stat_statements 가 접속한 DB 에 없음")
+        raise RuntimeError(lang.t("pg_stat_statements 가 접속한 DB 에 없음", "pg_stat_statements is not installed in the connected database"))
     view = f"{sqlguard.quote_ident(sch)}.pg_stat_statements"
     queries = json.loads(pgexec.run_psql(dsn, f"""
 SELECT coalesce(json_agg(t), '[]') FROM (
@@ -82,9 +83,9 @@ def load(path: str) -> dict:
     with open(path, encoding="utf-8") as f:
         d = json.load(f)
     if not isinstance(d, dict) or d.get("kind") != KIND:
-        raise ValueError(f"{path}: pgtune capture 파일이 아님")
+        raise ValueError(lang.t(f"{path}: pgtune capture 파일이 아님", f"{path}: not a pgtune capture file"))
     if d.get("schema_version") != SCHEMA_VERSION:
-        raise ValueError(f"{path}: 형식 버전 {d.get('schema_version')} 은 지원하지 않음")
+        raise ValueError(lang.t(f"{path}: 형식 버전 {d.get('schema_version')} 은 지원하지 않음", f"{path}: unsupported format version {d.get('schema_version')}"))
     return d
 
 
@@ -97,9 +98,9 @@ def pick(directory: str, db: str | None = None) -> list:
             docs.append(d)
     names = sorted({d["database"] for d in docs})
     if len(names) > 1:
-        raise ValueError(f"여러 DB 의 파일이 섞여 있음 ({', '.join(names)}) — --db 로 지정")
+        raise ValueError(lang.t(f"여러 DB 의 파일이 섞여 있음 ({', '.join(names)}) — --db 로 지정", f"files of several databases found ({', '.join(names)}) - choose one with --db"))
     if len(docs) < 3:
-        raise ValueError(f"비교하려면 capture 파일이 3개 이상 필요함 (지금 {len(docs)}개)")
+        raise ValueError(lang.t(f"비교하려면 capture 파일이 3개 이상 필요함 (지금 {len(docs)}개)", f"at least 3 capture files are needed (found {len(docs)})"))
     return sorted(docs, key=lambda d: d["at"])[-3:]
 
 
@@ -125,7 +126,7 @@ def interval(a: dict, b: dict) -> tuple:
 
 def compare(c1: dict, c2: dict, c3: dict) -> dict:
     if len({c["server_version_num"] // 10000 for c in (c1, c2, c3)}) > 1:
-        raise ValueError("그 사이 메이저 버전이 바뀜 — queryid 가 달라져 비교할 수 없음")
+        raise ValueError(lang.t("그 사이 메이저 버전이 바뀜 — queryid 가 달라져 비교할 수 없음", "major version changed in between - queryid differs, cannot compare"))
     (p, r1), (n, r2) = interval(c1, c2), interval(c2, c3)
     hp, hn = _hours(c1, c2), _hours(c2, c3)
     known = {q["queryid"] for c in (c1, c2) for q in c["queries"]}

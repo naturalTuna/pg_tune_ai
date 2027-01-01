@@ -16,6 +16,7 @@ effect.py  —  추천을 적용하기 전과 후의 실제 실행시간 비교
 from __future__ import annotations
 import json
 
+import lang
 import pgexec
 import sqlguard
 import workload
@@ -28,9 +29,9 @@ def load(path: str) -> dict:
     with open(path, encoding="utf-8") as f:
         d = json.load(f)
     if not isinstance(d, dict) or "queries" not in d or "indexes" not in d or "db_total_ms" not in d.get("summary", {}):
-        raise ValueError(f"{path}: workload --format json 으로 만든 파일이 아님")
+        raise ValueError(lang.t(f"{path}: workload --format json 으로 만든 파일이 아님", f"{path}: not a file created by workload --format json"))
     if d.get("schema_version") != workload.SCHEMA_VERSION:
-        raise ValueError(f"{path}: 형식 버전 {d.get('schema_version')} 은 지원하지 않음")
+        raise ValueError(lang.t(f"{path}: 형식 버전 {d.get('schema_version')} 은 지원하지 않음", f"{path}: unsupported format version {d.get('schema_version')}"))
     return d
 
 
@@ -39,7 +40,7 @@ def fetch_now(dsn: str, db: str, ids: list) -> tuple:
     sch = pgexec.run_psql(dsn, "SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace "
                                "WHERE e.extname = 'pg_stat_statements';").strip()
     if not sch:
-        raise RuntimeError("pg_stat_statements 가 접속한 DB 에 없음")
+        raise RuntimeError(lang.t("pg_stat_statements 가 접속한 DB 에 없음", "pg_stat_statements is not installed in the connected database"))
     view = f"{sqlguard.quote_ident(sch)}.pg_stat_statements"
     rows = json.loads(pgexec.run_psql(dsn, f"""
 SELECT coalesce(json_agg(t), '[]') FROM (
@@ -85,8 +86,8 @@ def run(path: str, dsn: str, min_calls: int = 5) -> dict:
     before = load(path)
     info = workload.server_info(dsn)
     if info["num"] // 10000 != before["server_version_num"] // 10000:
-        raise RuntimeError(f"메이저 버전이 다름 ({before['server_version']} → {info['version']}) — queryid 가 바뀌어 비교할 수 없음. "
-                           "업그레이드 비교는 snapshot / compare 사용")
+        raise RuntimeError(lang.t(f"메이저 버전이 다름 ({before['server_version']} → {info['version']}) — queryid 가 바뀌어 비교할 수 없음. "
+                           "업그레이드 비교는 snapshot / compare 사용", f"major version differs ({before['server_version']} -> {info['version']}) - queryid changed, cannot compare. Use snapshot / compare for upgrades"))
     db = before["database"]
     tdsn = workload.db_dsn(dsn, db) if db != info["db"] else dsn
     olds = before["queries"] + before["skipped"]

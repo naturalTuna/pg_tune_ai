@@ -17,6 +17,7 @@ import os
 from datetime import datetime
 from html import escape
 
+import lang
 import effect
 import health
 import index_check
@@ -328,12 +329,12 @@ def load(path: str) -> dict:
         try:
             d = json.load(f)
         except ValueError:
-            raise ValueError(f"{path}: JSON 이 아님 (--format json --no-log > 파일 로 저장한 결과가 필요)")
+            raise ValueError(lang.t(f"{path}: JSON 이 아님 (--format json --no-log > 파일 로 저장한 결과가 필요)", f"{path}: not JSON (save results with: --format json --no-log > file)"))
     cmd = d.get("command") if isinstance(d, dict) else None
     if cmd not in SECTION:
-        raise ValueError(f"{path}: 리포트로 만들 수 없는 파일 (가능: {', '.join(ORDER)} 의 JSON)")
+        raise ValueError(lang.t(f"{path}: 리포트로 만들 수 없는 파일 (가능: {', '.join(ORDER)} 의 JSON)", f"{path}: cannot be used for a report (supported: JSON of {', '.join(ORDER)})"))
     if d.get("schema_version") != 1:
-        raise ValueError(f"{path}: 형식 버전 {d.get('schema_version')} 은 지원하지 않음")
+        raise ValueError(lang.t(f"{path}: 형식 버전 {d.get('schema_version')} 은 지원하지 않음", f"{path}: unsupported format version {d.get('schema_version')}"))
     return d
 
 
@@ -360,6 +361,6 @@ def write(paths: list, out: str, title: str, author: str = "", force: bool = Fal
     try:
         fd = os.open(out, flags, 0o600)
     except FileExistsError:
-        raise RuntimeError(f"{out} 가 이미 있음 — 다른 이름을 쓰거나 --force")
+        raise RuntimeError(lang.t(f"{out} 가 이미 있음 — 다른 이름을 쓰거나 --force", f"{out} already exists - use another name or --force"))
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(text)

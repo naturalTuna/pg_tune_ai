@@ -19,6 +19,7 @@ psql 은 ';' 뒤의 문장도 전부 실행하므로, 끼워 넣기 전에 반�
 
 from __future__ import annotations
 import re
+import lang
 
 
 class SqlGuardError(ValueError):
@@ -54,7 +55,7 @@ def _scan(sql: str):
                 else:
                     j += 1
             if depth:
-                raise SqlGuardError("닫히지 않은 /* 주석")
+                raise SqlGuardError(lang.t("닫히지 않은 /* 주석", "unterminated /* comment"))
             code.append(" " * (j - i)); i = j
         elif c == "'":                                   # '...' / E'...'
             esc = i > 0 and sql[i - 1] in "eE" and (i < 2 or not (sql[i - 2].isalnum() or sql[i - 2] == "_"))
@@ -68,7 +69,7 @@ def _scan(sql: str):
                     break
                 j += 1
             if j >= n:
-                raise SqlGuardError("닫히지 않은 문자열 리터럴")
+                raise SqlGuardError(lang.t("닫히지 않은 문자열 리터럴", "unterminated string literal"))
             code.append("'" + " " * (j - i - 1) + "'"); i = j + 1
         elif c == '"':                                   # "식별자"
             j = i + 1
@@ -79,7 +80,7 @@ def _scan(sql: str):
                     break
                 j += 1
             if j >= n:
-                raise SqlGuardError('닫히지 않은 따옴표 식별자')
+                raise SqlGuardError(lang.t('닫히지 않은 따옴표 식별자', 'unterminated quoted identifier'))
             code.append(sql[i:j + 1]); i = j + 1
         elif c == "$" and (i == 0 or not (sql[i - 1].isalnum() or sql[i - 1] == "_")):
             m = _DOLLAR.match(sql, i)
@@ -87,7 +88,7 @@ def _scan(sql: str):
                 tag = m.group(0)
                 j = sql.find(tag, m.end())
                 if j == -1:
-                    raise SqlGuardError("닫히지 않은 달러 인용")
+                    raise SqlGuardError(lang.t("닫히지 않은 달러 인용", "unterminated dollar-quoted string"))
                 j += len(tag)
                 code.append(" " * (j - i)); i = j
             else:
@@ -135,13 +136,13 @@ def mask_literals(sql: str) -> str:
 def single_statement(sql: str) -> str:
     stmts = split_statements(sql)
     if not stmts:
-        raise SqlGuardError("빈 SQL")
+        raise SqlGuardError(lang.t("빈 SQL", "empty SQL"))
     if len(stmts) > 1:
-        raise SqlGuardError(f"한 문장만 허용 ({len(stmts)}개 문장 발견 — ';' 로 이어진 추가 문장은 실행하지 않음)")
+        raise SqlGuardError(lang.t(f"한 문장만 허용 ({len(stmts)}개 문장 발견 — ';' 로 이어진 추가 문장은 실행하지 않음)", f"only one statement is allowed ({len(stmts)} found - extra statements after ';' are not executed)"))
     s = stmts[0]
     # psql 메타명령(\! 등) 차단: 문자열/주석 밖의 역슬래시
     if "\\" in code_only(s):
-        raise SqlGuardError("psql 메타명령(\\...) 은 허용하지 않음")
+        raise SqlGuardError(lang.t("psql 메타명령(\\...) 은 허용하지 않음", "psql meta-commands (\\...) are not allowed"))
     return s
 
 
@@ -172,11 +173,11 @@ _INDEX_RE = re.compile(
 def index_ddl(ddl: str) -> str:
     s = single_statement(ddl)
     if not _INDEX_RE.match(code_only(s).strip()):
-        raise SqlGuardError("CREATE INDEX ... ON 테이블 (...) 형식이 아님")
+        raise SqlGuardError(lang.t("CREATE INDEX ... ON 테이블 (...) 형식이 아님", "not in the form CREATE INDEX ... ON table (...)"))
     code = code_only(s)
     for bad in ("SELECT", "DROP", "INSERT", "UPDATE", "DELETE", "COMMIT", "COPY"):
         if re.search(rf"\b{bad}\b", code, re.I):
-            raise SqlGuardError(f"인덱스 정의에 허용되지 않는 키워드: {bad}")
+            raise SqlGuardError(lang.t(f"인덱스 정의에 허용되지 않는 키워드: {bad}", f"keyword not allowed in an index definition: {bad}"))
     return s
 
 
