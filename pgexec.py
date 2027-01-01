@@ -20,6 +20,7 @@ import re
 import subprocess
 from urllib.parse import unquote
 
+import lang
 import sqlguard
 
 STATEMENT_TIMEOUT = os.environ.get("PGTUNE_STATEMENT_TIMEOUT", "5min")
@@ -44,6 +45,7 @@ def _env(dsn: str) -> tuple:
         if v and f"{k}=" not in opts:
             opts += f" -c {k}={v.replace(' ', '')}"
     env["PGOPTIONS"] = opts.strip()
+    env["PGCLIENTENCODING"] = "UTF8"        # 로케일 / DB 인코딩과 상관없이 UTF-8 로 주고받음
     return clean, env
 
 
@@ -69,9 +71,17 @@ def run_psql(dsn: str, script: str, variables: dict | None = None) -> str:
         args += ["-v", f"{k}={v}"]
     if clean:
         args += ["-d", clean]
-    proc = subprocess.run(args, input=_timeout_sets(clean) + script, capture_output=True, text=True, env=env)
+    try:
+        proc = subprocess.run(args, input=_timeout_sets(clean) + script, capture_output=True, env=env,
+                              encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        raise RuntimeError(lang.t("psql 이 없음 — PostgreSQL 클라이언트를 설치하거나 PATH 에 추가",
+                                  "psql not found - install the PostgreSQL client or add it to PATH"))
     if proc.returncode != 0:
-        raise RuntimeError(f"psql 실패:\n{proc.stderr.strip()}")
+        err = proc.stderr.strip()
+        if proc.returncode == 2:            # psql 은 접속에 실패하거나 끊기면 2, SQL 오류면 3
+            raise RuntimeError(lang.t(f"DB 접속 실패:\n{err}", f"cannot connect to the database:\n{err}"))
+        raise RuntimeError(lang.t(f"psql 실패:\n{err}", f"psql failed:\n{err}"))
     return proc.stdout
 
 

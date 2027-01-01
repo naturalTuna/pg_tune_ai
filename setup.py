@@ -4,7 +4,7 @@ from setuptools import setup
 
 setup(
     name="pgtune",
-    version="1.5.0",
+    version="1.6.0",
     description="규칙엔진 기반 PostgreSQL 쿼리 튜닝 도구",
     python_requires=">=3.7",
     author="naturalTuna",
@@ -16,7 +16,7 @@ setup(
                 "hint_verifier", "stats_check", "pgexec", "sqlguard", "workload", "upgrade",
                 "nodes", "extstats", "planlog", "effect", "htmlreport",
                 "health", "advanced", "advice", "rules",
-                "rewrite", "trend", "applyscript"],
+                "rewrite", "trend", "applyscript", "lang"],
     packages=[],
     entry_points={
         "console_scripts": [

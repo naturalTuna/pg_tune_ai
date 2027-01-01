@@ -19,6 +19,7 @@ import re
 from dataclasses import dataclass, asdict, field
 from typing import Iterator, Optional
 
+import lang
 import pgexec
 import rules
 import sqlguard
@@ -69,7 +70,7 @@ def is_dml(sql: str) -> bool:
 def _json_from(out: str) -> dict:
     s, e = out.find("["), out.rfind("]")
     if s == -1 or e == -1:
-        raise RuntimeError(f"플랜 JSON 을 찾지 못함. psql 출력:\n{out[:500]}")
+        raise RuntimeError(lang.t(f"플랜 JSON 을 찾지 못함. psql 출력:\n{out[:500]}", f"plan JSON not found. psql output:\n{out[:500]}"))
     return json.loads(out[s:e + 1])[0]
 
 
@@ -77,7 +78,7 @@ def _check_hint(hint: str) -> str:
     if not hint:
         return ""
     if "*/" in hint or "/*" in hint or ";" in hint or "\\" in hint:
-        raise sqlguard.SqlGuardError("힌트에 주석 기호 / ';' / 역슬래시는 쓸 수 없음")
+        raise sqlguard.SqlGuardError(lang.t("힌트에 주석 기호 / ';' / 역슬래시는 쓸 수 없음", "comment markers, ';' and backslashes are not allowed in hints"))
     return hint
 
 

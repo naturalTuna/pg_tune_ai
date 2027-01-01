@@ -24,6 +24,7 @@ import hashlib
 import os
 import sys
 
+import lang
 import sqlguard
 from datetime import datetime
 
@@ -77,5 +78,5 @@ def write(kind: str, source: str | None, content: str,
 
     if echo:
         # 본문 출력(stdout)과 섞이지 않도록 로그 경로는 stderr 로 안내
-        print(f"[로그 기록] {path}", file=sys.stderr)
+        print(lang.t(f"[로그 기록] {path}", f"[log] {path}"), file=sys.stderr)
     return path

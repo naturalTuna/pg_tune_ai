@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import re
 
+import lang
 import pgexec
 import rules
 import sqlguard
@@ -77,7 +78,7 @@ def tidy(b: float) -> int:
 def parse_size(s: str) -> int:
     m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([kmgt]?)i?b?\s*", s, re.I)
     if not m or float(m.group(1)) <= 0:
-        raise ValueError(f"크기 형식이 아님: {s} (예: 64GB)")
+        raise ValueError(lang.t(f"크기 형식이 아님: {s} (예: 64GB)", f"invalid size: {s} (example: 64GB)"))
     return int(float(m.group(1)) * {"": 1, "k": 1 << 10, "m": MB, "g": GB, "t": 1 << 40}[m.group(2).lower()])
 
 

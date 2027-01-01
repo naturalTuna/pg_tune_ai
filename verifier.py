@@ -25,6 +25,7 @@ import re
 from dataclasses import dataclass
 from typing import Optional
 
+import lang
 import pgexec
 import sqlguard
 
@@ -58,7 +59,7 @@ def explain_json(dsn: str, sql: str) -> dict:
     out = run_sql(dsn, _explain(sql, "(FORMAT JSON) "))
     s, e = out.find("["), out.rfind("]")
     if s == -1 or e == -1:
-        raise RuntimeError(f"플랜 JSON 파싱 실패:\n{out}")
+        raise RuntimeError(lang.t(f"플랜 JSON 파싱 실패:\n{out}", f"failed to parse plan JSON:\n{out}"))
     return json.loads(out[s:e + 1])[0]["Plan"]
 
 
@@ -79,8 +80,11 @@ class HypopgMissing(RuntimeError):
     """hypopg 미설치 — 가상 인덱스 검증 자체가 불가능한 상태."""
 
 
-HYPOPG_MISSING_MSG = ("hypopg extension 미설치 — 가상 인덱스 검증 불가. "
-                      "대상 DB 에서 CREATE EXTENSION hypopg; 후 다시 실행하세요.")
+def hypopg_missing_msg() -> str:
+    return lang.t("hypopg extension 미설치 — 가상 인덱스 검증 불가. "
+                  "대상 DB 에서 CREATE EXTENSION hypopg; 후 다시 실행하세요.",
+                  "hypopg is not installed - cannot verify hypothetical indexes. "
+                  "Run CREATE EXTENSION hypopg; in the target database and try again.")
 
 
 def top_cost(plan: dict) -> float:
@@ -140,7 +144,7 @@ def verify_candidate(dsn: str, sql: str, index_ddl: str,
     sql = sqlguard.single_statement(sql)
     hs = hypopg_schema(dsn)
     if hs is None:
-        raise HypopgMissing(HYPOPG_MISSING_MSG)
+        raise HypopgMissing(hypopg_missing_msg())
     hq = sqlguard.quote_ident(hs)
     # 1) 원본
     before = explain_json(dsn, sql)
@@ -164,11 +168,11 @@ def verify_candidate(dsn: str, sql: str, index_ddl: str,
     out = run_sql(dsn, script, {"ddl": index_ddl})
     i_txt, i_json = out.rfind(M_TXT), out.rfind(M_JSON)
     if i_json == -1:
-        raise RuntimeError(f"가상 인덱스 EXPLAIN 파싱 실패:\n{out}")
+        raise RuntimeError(lang.t(f"가상 인덱스 EXPLAIN 파싱 실패:\n{out}", f"failed to parse EXPLAIN with the hypothetical index:\n{out}"))
     json_part = out[i_json + len(M_JSON):]
     s, e = json_part.find("["), json_part.rfind("]")
     if s == -1 or e == -1:
-        raise RuntimeError(f"가상 인덱스 EXPLAIN 파싱 실패:\n{out}")
+        raise RuntimeError(lang.t(f"가상 인덱스 EXPLAIN 파싱 실패:\n{out}", f"failed to parse EXPLAIN with the hypothetical index:\n{out}"))
     after = json.loads(json_part[s:e + 1])[0]["Plan"]
     after_text = (out[i_txt + len(M_TXT):i_json].strip("\n")
                   if (capture is not None and i_txt != -1) else "")
