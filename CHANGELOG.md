@@ -2,6 +2,41 @@
 
 버전은 `setup.py` 와 `manifest.json` 의 `version`, git 태그 `vX.Y.Z`, 릴리스 파일 `pgtune-X.Y.Z.tar.gz` 가 모두 같습니다.
 
+## [1.1.0] - 2027-01-01
+
+- **`effect` 추가**: 추천을 적용하기 전과 후의 **실제 실행시간** 비교. 적용 직전의 `workload` JSON 과 지금의 pg_stat_statements 를 빼서 계산하고, 추천 인덱스가 실제로 만들어졌는지도 확인
+- **`plan-log` 추가**: auto_explain 로그(stderr / csvlog / jsonlog, `.gz`)의 실제 계획 진단. DB 접속 없이도 되고, `--dsn` 을 주면 인덱스를 묶어 hypopg 로 검증. 값은 `?` 로 가려서 출력
+- **`report` 추가**: `workload` / `effect` / `plan-log` / `compare` / `index-check` 의 JSON 을 모아 제출용 HTML 파일 하나로. 외부 주소를 쓰지 않아 폐쇄망에서 열리고, 인쇄하면 A4 PDF
+- `<>`, `NOT LIKE` 로만 쓰인 컬럼을 인덱스 후보의 키에 넣던 문제 수정
+- 1ms 보다 짧은 시간을 `0.0ms` 대신 소수점 둘째 자리까지 표시
+
+## [1.0.0] - 2027-01-01
+
+명령, 옵션, 종료 코드, JSON 형식을 고정했습니다. 1.x 동안 지키는 범위는 [docs/compat.md](docs/compat.md).
+
+- `--version` 추가
+- 모든 명령의 JSON 이 `schema_version`, `command`, `generated_at` 으로 시작. 문서: [docs/json.md](docs/json.md)
+
+**0.x 에서 바꿔야 하는 것**
+
+| 대상 | 전 | 후 |
+|---|---|---|
+| `index-check --format json` | 배열 | `{..., "issues": [...]}` |
+| `stats --format json` | 배열 | `{..., "tables": [...]}` |
+| `tune` 의 `index_failed` | `[["DDL", "이유"]]` | `[{"ddl": ..., "reason": ...}]` |
+| `python3 index_check.py`, `python3 verifier.py` 직접 실행 | 됨 | 없어짐. `pgtune.py index-check` / `verify` 사용 |
+
+`workload`, `compare` 의 JSON 은 필드 추가뿐이라 그대로 읽을 수 있습니다.
+
+## [0.9.0] - 2027-01-01
+
+- **HA 전체 노드로 미사용 인덱스 판정**: `workload` / `index-check` 에 `--node` 추가. 스탠바이에서만 쓰는 인덱스를 지우라고 하지 않음.
+  확인하지 못한 노드가 있으면 몇 개인지 알리고 경고 유지. 다른 클러스터의 DSN 은 거부
+- **값 쏠림을 점수에 반영**: `컬럼 = $1` 의 분포가 크게 치우쳐 있으면 통계의 흔한 값 / 드문 값으로 각각 계산해 가중 평균.
+  비율은 호출당 반환 행 수로 계산하고, 알 수 없으면 값의 빈도를 따름. 드문 값만 조회하는 쿼리의 인덱스를 놓치던 문제가 없어짐
+- **`CREATE STATISTICS` 추천**: 추정과 실제 행 수가 10배 이상 다르고 표본에서 컬럼 상관이 확인될 때만. `tune --analyze` 에도 적용
+- JSON 추가: `statistics`, `queries[].skew[].by_value`, `cleanup.nodes`, `cleanup.nodes_missing`, `cleanup.items[].idx_scan_by_node` (`schema_version` 1 그대로)
+
 ## [0.8.0] - 2027-01-01
 
 0.6.0, 0.7.0 은 따로 릴리스하지 않고 이 버전에 합쳤습니다.

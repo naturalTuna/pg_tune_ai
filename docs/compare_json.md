@@ -5,7 +5,8 @@
 
 | 필드 | 내용 |
 |---|---|
-| `schema_version` | 이 형식의 버전 |
+| `schema_version` / `command` | 이 형식의 버전 / `"compare"` |
+| `generated_at` | 생성 시각 (ISO 8601, UTC) |
 | `before` / `after` | 구버전 / 신버전: `server_version`, `server_version_num`, `database`, `generated_at` |
 | `summary` | 상태별 쿼리 수 (아래 상태가 모두 들어 있음) |
 | `settings_changed` | 달라진 플래너 설정 `name`, `before`, `after` |

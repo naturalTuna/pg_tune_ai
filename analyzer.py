@@ -228,6 +228,15 @@ def extract_filter_columns(expr: Optional[str]) -> list:
     return cols
 
 
+_NOT_OPS = ("<>", "!=", "!~~", "!~~*")
+
+
+def indexable_columns(expr: Optional[str]) -> list:
+    """인덱스 키로 쓸 만한 컬럼. <> 나 NOT LIKE 로만 쓰인 컬럼은 B-tree 로 좁힐 수 없어 뺀다."""
+    usable = {c for _, c, op, _ in cond_refs(expr) if op not in _NOT_OPS}
+    return [c for c in extract_filter_columns(expr) if c in usable]
+
+
 def equality_columns(expr: Optional[str]) -> list:
     """= 조건 컬럼만 (복합 인덱스 선두에 둘 컬럼). col = ANY(...) (IN 리스트) 포함."""
     out = []
@@ -673,7 +682,7 @@ def derive_index_candidates(findings: list) -> list:
         ev = f.evidence
         rel = ev.get("parent") or f.relation
         if f.rule == "seq_scan_inefficient":
-            cols = extract_filter_columns(ev.get("filter"))
+            cols = indexable_columns(ev.get("filter"))
             eq = [c for c in equality_columns(ev.get("filter")) if c in cols]
             ordered = eq + [c for c in cols if c not in eq]      # = 컬럼을 앞으로
             add(rel, ordered, f"{rel} 전체 스캔에서 {ev.get('removed', 0):,}행을 필터로 버림")
@@ -681,7 +690,7 @@ def derive_index_candidates(findings: list) -> list:
                 add(rel, ordered[:1], f"{rel} 단일 컬럼 대안 ({ordered[0]})")
         elif f.rule == "index_then_filter":
             icols = extract_filter_columns(ev.get("index_cond"))
-            fcols = [c for c in extract_filter_columns(ev.get("filter")) if c not in icols]
+            fcols = [c for c in indexable_columns(ev.get("filter")) if c not in icols]
             add(rel, icols + fcols, f"{ev.get('index')} 로 찾은 뒤 {ev.get('removed', 0):,}행을 Filter 로 버림")
         elif f.rule == "sort_for_limit":
             eq = equality_columns(ev.get("filter"))

@@ -10,6 +10,9 @@ pgtune.py  —  규칙 기반 PostgreSQL 쿼리 튜닝 (AI 없음, 표준 라이
   workload     느린 쿼리 Top N 일괄 진단 (pg_stat_statements) → 여러 쿼리에 도움 되는 인덱스를 묶어서 추천
   snapshot     상위 쿼리의 실행계획을 파일로 저장 (업그레이드 전 구버전에서)
   compare      저장한 계획과 신버전의 계획 비교 → 바뀐 쿼리만 표시
+  plan-log     auto_explain 로그의 실제 계획 진단 (DB 접속 없이도 됨)
+  effect       추천을 적용하기 전과 후의 실제 실행시간 비교
+  report       위 명령들의 JSON 을 모아 HTML 리포트 파일 하나로 만들기
   analyze      진단만 (규칙 + 핫스팟 + 후보 목록)
   verify       인덱스 1개를 hypopg 로 검증
   hint         힌트 1개를 pg_hint_plan 으로 실험 (예: --hint "HashJoin(a b)")
@@ -33,16 +36,32 @@ import json
 import re
 import sys
 from dataclasses import asdict
+from datetime import datetime, timezone
 
 import analyzer
+import effect
+import extstats
+import htmlreport
 import verifier
 import hint_verifier
 import stats_check
 import index_check
 import tunelog
 import pgexec
+import planlog
 import upgrade
 import workload
+
+
+VERSION = "1.1.0"          # setup.py, manifest.json 과 같아야 함 (테스트로 확인)
+SCHEMA_VERSION = 1         # tune / analyze / verify / hint / stats / index-check 의 JSON. docs/json.md
+
+
+def _print_json(command: str, body: dict) -> None:
+    """모든 명령의 JSON 은 schema_version, command, generated_at 으로 시작한다."""
+    head = {"schema_version": SCHEMA_VERSION, "command": command,
+            "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+    print(json.dumps({**head, **body}, ensure_ascii=False, indent=2, default=str))
 
 
 # ---------------------------------------------------------------------------
@@ -84,7 +103,7 @@ def recommended_indexes(verified) -> list:
     return out
 
 
-def _summary(res, stats, verified, exps) -> list:
+def _summary(res, stats, verified, exps, ext=()) -> list:
     """우선순위 추천: 근본 원인(인덱스/쿼리/통계) → 설정 → 힌트(최후 수단)."""
     recs = []
     for v in recommended_indexes(verified):
@@ -101,9 +120,12 @@ def _summary(res, stats, verified, exps) -> list:
             if a not in seen:
                 seen.add(a)
                 recs.append(("통계", f"{a}  ({'; '.join(s['issues'])})"))
-    if any(f["rule"] == "bad_estimate" for f in res["findings"]) and not seen:
-        recs.append(("통계", "추정 행수 오차가 큼 — 조건 컬럼들 간 상관관계면 "
-                            "CREATE STATISTICS ... (dependencies, ndistinct) ON col1, col2 FROM tbl;"))
+    for x in ext:
+        recs.append(("통계", f"{x['ddl']}  {x['analyze']}  (추정 {x['estimated_rows']:,}행, 실제 {x['actual_rows']:,.0f}행. "
+                            f"표본에서 컬럼 상관 {x['correlation_pct']:.0f}% 확인)"))
+    if any(f["rule"] == "bad_estimate" for f in res["findings"]) and not seen and not ext:
+        recs.append(("통계", "추정 행수 오차가 큼 — ANALYZE 후에도 같으면 default_statistics_target 을 높이거나 "
+                            "조건식을 단순하게 바꿔 볼 것"))
     for r in exps.get("results", []):
         if r.get("kind") == "setting" and str(r.get("verdict", "")).startswith("✅"):
             recs.append(("설정", f"{r['label']}  — {r['verdict']}  (세션 / 해당 쿼리 단위 적용 권장)"))
@@ -115,7 +137,7 @@ def _summary(res, stats, verified, exps) -> list:
     return recs
 
 
-def _tune_report(res, stats, verified, failed, exps, analyze) -> str:
+def _tune_report(res, stats, verified, failed, exps, analyze, ext=()) -> str:
     L = [analyzer.format_report(res), "", stats_check.format_report(stats), "",
          "=== 인덱스 후보 검증 (hypopg) ==="]
     if failed:
@@ -126,7 +148,7 @@ def _tune_report(res, stats, verified, failed, exps, analyze) -> str:
     elif not failed:
         L.append("  검증할 인덱스 후보 없음")
     L += ["", hint_verifier.format_results(exps, analyze), "", "=== 추천 (우선순위) ==="]
-    recs = _summary(res, stats, verified, exps)
+    recs = _summary(res, stats, verified, exps, ext)
     if not recs:
         L.append("  뚜렷한 개선 항목 없음 — 이미 적절한 플랜이거나, 데이터량/하드웨어 문제일 수 있음.")
     for i, (cat, txt) in enumerate(recs, 1):
@@ -147,13 +169,13 @@ def cmd_tune(a) -> int:
     stats = stats_check.check(a.dsn, res["relations"]) if not a.no_stats else []
     verified, failed = ([], []) if a.no_hypo else _verify_indexes(a.dsn, a.sql, res["index_candidates"])
     exps = hint_verifier.run_all(a.dsn, a.sql, res, root, analyze, use_hint=not a.no_hint)
-    report = _tune_report(res, stats, verified, failed, exps, analyze)
+    ext = extstats.for_actual_plan(a.dsn, root["Plan"]) if analyze and not a.no_stats else []
+    report = _tune_report(res, stats, verified, failed, exps, analyze, ext)
     if a.format == "json":
-        print(json.dumps({"diagnosis": res, "stats": stats,
-                          "index_verified": [asdict(v) for v in verified],
-                          "recommended_indexes": [v.index_ddl for v in recommended_indexes(verified)],
-                          "index_failed": failed, "experiments": exps},
-                         ensure_ascii=False, indent=2, default=str))
+        _print_json("tune", {"diagnosis": res, "stats": stats, "extended_statistics": ext,
+                             "index_verified": [asdict(v) for v in verified],
+                             "recommended_indexes": [v.index_ddl for v in recommended_indexes(verified)],
+                             "index_failed": [{"ddl": d, "reason": why} for d, why in failed], "experiments": exps})
     else:
         print(report)
     if not a.no_log:
@@ -170,14 +192,19 @@ def cmd_analyze(a) -> int:
         print("오류: --plan-file 또는 (--dsn 과 --sql) 이 필요합니다.", file=sys.stderr)
         return 2
     res = analyzer.analyze_plan(root, dsn=a.dsn)
-    print(json.dumps(res, ensure_ascii=False, indent=2) if a.format == "json" else analyzer.format_report(res))
+    if a.format == "json":
+        _print_json("analyze", res)
+    else:
+        print(analyzer.format_report(res))
     return 0
 
 
 def cmd_verify(a) -> int:
     r = verifier.verify_candidate(a.dsn, a.sql, a.index)
-    print(json.dumps(asdict(r), ensure_ascii=False, indent=2) if a.format == "json"
-          else "=== 인덱스 후보 검증 (hypopg) ===\n" + verifier.format_result(r))
+    if a.format == "json":
+        _print_json("verify", asdict(r))
+    else:
+        print("=== 인덱스 후보 검증 (hypopg) ===\n" + verifier.format_result(r))
     return 0
 
 
@@ -190,8 +217,10 @@ def cmd_hint(a) -> int:
     r = hint_verifier.run_hint(a.dsn, a.sql, {"hint": a.hint, "target": "사용자 지정 힌트",
                                                "expect": a.expect or ""}, base, a.analyze)
     out = {"hint_available": True, "results": [asdict(r)]}
-    print(json.dumps(out, ensure_ascii=False, indent=2, default=str) if a.format == "json"
-          else hint_verifier.format_results(out, a.analyze))
+    if a.format == "json":
+        _print_json("hint", out)
+    else:
+        print(hint_verifier.format_results(out, a.analyze))
     return 0
 
 
@@ -199,19 +228,25 @@ def cmd_stats(a) -> int:
     root = analyzer.explain_json(a.dsn, a.sql, False)
     rels = sorted({analyzer.qual_rel(n) for n in analyzer.walk(root["Plan"]) if analyzer.qual_rel(n)})
     st = stats_check.check(a.dsn, rels)
-    print(json.dumps(st, ensure_ascii=False, indent=2) if a.format == "json" else stats_check.format_report(st))
+    if a.format == "json":
+        _print_json("stats", {"tables": st})
+    else:
+        print(stats_check.format_report(st))
     return 0
 
 
 def cmd_index_check(a) -> int:
-    issues = index_check.diagnose(a.dsn, a.min_scans, a.exact_bloat)
-    print(json.dumps([asdict(i) for i in issues], ensure_ascii=False, indent=2) if a.format == "json"
-          else index_check.format_report(issues))
+    r = index_check.report(a.dsn, a.min_scans, a.exact_bloat, a.node)
+    if a.format == "json":
+        info = workload.server_info(a.dsn)
+        _print_json("index-check", {"database": info["db"], "server_version": info["version"], **r})
+    else:
+        print(index_check.format_report(r["issues"]))
     return 0
 
 
 def cmd_workload(a) -> int:
-    r = workload.run(a.dsn, a.db, a.top, a.sort, a.min_calls, a.search_path, a.write_cost_us)
+    r = workload.run(a.dsn, a.db, a.top, a.sort, a.min_calls, a.search_path, a.write_cost_us, a.node)
     report = workload.format_report(r)
     print(json.dumps(r, ensure_ascii=False, indent=2) if a.format == "json" else report)
     if not a.no_log:
@@ -247,6 +282,36 @@ def cmd_compare(a) -> int:
     return 0
 
 
+def cmd_plan_log(a) -> int:
+    r = planlog.run(a.file, a.dsn, a.top, a.min_ms, a.log_db, a.search_path, a.write_cost_us)
+    report = planlog.format_report(r)
+    if a.format == "json":
+        _print_json("plan-log", r)
+    else:
+        print(report)
+    if not a.no_log:
+        tunelog.write("plan-log", " ".join(a.file), report, dsn=a.dsn)
+    return 0
+
+
+def cmd_effect(a) -> int:
+    r = effect.run(a.before, a.dsn, a.min_calls)
+    report = effect.format_report(r)
+    if a.format == "json":
+        _print_json("effect", r)
+    else:
+        print(report)
+    if not a.no_log:
+        tunelog.write("effect", a.before, report, dsn=a.dsn)
+    return 0
+
+
+def cmd_report(a) -> int:
+    htmlreport.write(a.input, a.out, a.title, a.author, a.force)
+    print(f"저장: {a.out}")
+    return 0
+
+
 def _positive(s: str) -> int:
     n = int(s)
     if n < 1:
@@ -263,6 +328,7 @@ def _non_negative(s: str) -> float:
 
 def build_parser():
     p = argparse.ArgumentParser(prog="pgtune", description="규칙 기반 PostgreSQL 쿼리 튜닝")
+    p.add_argument("--version", action="version", version=f"pgtune {VERSION}")
     p.add_argument("--statement-timeout", help="모든 쿼리 statement_timeout (기본 5min, 예: 30s)")
     p.add_argument("--lock-timeout", help="lock_timeout (기본 5s)")
     sub = p.add_subparsers(dest="command", required=True)
@@ -272,6 +338,9 @@ def build_parser():
         if need_sql:
             sp.add_argument("--sql", required=True)
         sp.add_argument("--format", choices=["text", "json"], default="text")
+
+    node_help = ("HA 의 다른 노드 (여러 번 지정). 미사용 인덱스를 모든 노드의 사용 횟수로 판단. "
+                 "--dsn 과 다른 부분만 적어도 됨. 예: --node \"host=10.0.0.2\" --node \"host=10.0.0.3\"")
 
     def analyze_opt(sp):
         g = sp.add_mutually_exclusive_group()
@@ -296,6 +365,7 @@ def build_parser():
     w.add_argument("--search-path", help="스키마를 생략한 쿼리를 해석할 search_path (예: app,public)")
     w.add_argument("--write-cost-us", type=_non_negative, default=workload.WRITE_COST_US,
                    help="인덱스 1개가 쓰기 1행에 더하는 시간 가정, 마이크로초 (기본 10, 0 이면 쓰기 부담 무시)")
+    w.add_argument("--node", action="append", help=node_help)
     w.add_argument("--no-log", action="store_true")
     w.set_defaults(func=cmd_workload)
 
@@ -323,6 +393,35 @@ def build_parser():
     cp.add_argument("--no-log", action="store_true")
     cp.set_defaults(func=cmd_compare)
 
+    pl = sub.add_parser("plan-log", help="auto_explain 로그의 실제 계획 진단")
+    pl.add_argument("--file", required=True, action="append",
+                    help="PostgreSQL 로그 (stderr / csvlog / jsonlog, .gz 가능, - 는 표준 입력). 여러 번 지정 가능")
+    pl.add_argument("--dsn", help="주면 인덱스 후보를 hypopg 로 검증. 없으면 로그만 보고 미검증 후보로 표시")
+    pl.add_argument("--top", type=_positive, default=20, help="총 실행시간 상위 쿼리 수 (기본 20)")
+    pl.add_argument("--min-ms", type=_non_negative, default=0, help="이보다 빠른 실행은 무시 (기본 0)")
+    pl.add_argument("--log-db", help="이 DB 의 로그만 (csvlog / jsonlog 만 구분 가능)")
+    pl.add_argument("--search-path", help="스키마를 생략한 쿼리를 해석할 search_path")
+    pl.add_argument("--write-cost-us", type=_non_negative, default=workload.WRITE_COST_US, help="workload 와 같음")
+    pl.add_argument("--format", choices=["text", "json"], default="text")
+    pl.add_argument("--no-log", action="store_true")
+    pl.set_defaults(func=cmd_plan_log)
+
+    ef = sub.add_parser("effect", help="추천 적용 전후의 실제 실행시간 비교")
+    common(ef, need_sql=False)
+    ef.add_argument("--before", required=True, help="적용하기 직전에 workload --format json 으로 저장한 파일")
+    ef.add_argument("--min-calls", type=_positive, default=5, help="적용 뒤 이 횟수 이상 실행된 쿼리만 판정 (기본 5)")
+    ef.add_argument("--no-log", action="store_true")
+    ef.set_defaults(func=cmd_effect)
+
+    rp = sub.add_parser("report", help="JSON 결과를 HTML 리포트 파일 하나로")
+    rp.add_argument("--in", dest="input", required=True, action="append",
+                    help="workload / compare / effect / plan-log / index-check 의 JSON 파일. 여러 번 지정 가능")
+    rp.add_argument("--out", required=True, help="만들 HTML 파일 (권한 600)")
+    rp.add_argument("--title", default="PostgreSQL 성능 점검 리포트")
+    rp.add_argument("--author", default="", help="작성자 (표지에 표시)")
+    rp.add_argument("--force", action="store_true", help="이미 있는 파일을 덮어씀")
+    rp.set_defaults(func=cmd_report)
+
     an = sub.add_parser("analyze", help="진단만")
     an.add_argument("--dsn"); an.add_argument("--sql"); an.add_argument("--plan-file")
     an.add_argument("--format", choices=["text", "json"], default="text"); analyze_opt(an)
@@ -343,6 +442,7 @@ def build_parser():
     c = sub.add_parser("index-check", help="DB 전체 인덱스 점검")
     common(c, need_sql=False); c.add_argument("--min-scans", type=int, default=50)
     c.add_argument("--exact-bloat", action="store_true", help="pgstatindex 로 블로트 실측 (인덱스 전체 읽음)")
+    c.add_argument("--node", action="append", help=node_help)
     c.set_defaults(func=cmd_index_check)
     return p
 

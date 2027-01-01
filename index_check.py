@@ -18,24 +18,19 @@ index_check.py  —  인덱스 상태 점검 (카탈로그 기반)
   5. INVALID 인덱스     : CREATE INDEX CONCURRENTLY 실패 잔재
 
   ⚠ HA: idx_scan 은 "이 노드" 통계다. 스탠바이에서만 쓰는 조회용 인덱스는 여기서 0 으로 보인다.
-     스탠바이가 있으면 각 노드에서 따로 돌려서 합쳐 볼 것 (리포트에 경고 표시).
+     --node 로 나머지 노드를 지정하면 합쳐서 판단한다 (빠진 노드가 있으면 리포트에 경고 표시).
 
   ⚠ "삭제하라"가 아니라 "검토 대상"으로 제시. idx_scan=0 은 통계 리셋·가끔쓰는
      인덱스일 수 있으므로 stats_since(통계 수집 시작 시점)를 함께 보여준다.
 
-사용법
------
-  python3 index_check.py --dsn "dbname=postgres"
-  python3 index_check.py --dsn "dbname=postgres" --format json
-  python3 index_check.py --dsn "dbname=postgres" --min-scans 50
+사용: pgtune.py index-check
 """
 
 from __future__ import annotations
-import argparse
 import json
-import sys
-from dataclasses import dataclass, asdict
+from dataclasses import asdict, dataclass
 
+import nodes
 import pgexec
 
 
@@ -64,6 +59,7 @@ SELECT
     s.schemaname                     AS schema_name,
     s.relname                        AS table_name,
     s.indexrelname                   AS index_name,
+    s.indexrelid::bigint             AS index_oid,
     format('%I.%I', s.schemaname, s.indexrelname) AS qual_index,
     s.idx_scan                       AS idx_scan,
     pg_relation_size(s.indexrelid)   AS index_bytes,
@@ -99,16 +95,6 @@ def fetch_stats_reset(dsn: str) -> str:
         return "불명"
 
 
-def fetch_ha_state(dsn: str) -> dict:
-    """{in_recovery, replicas} — 스탠바이가 있으면 idx_scan 해석 주의."""
-    try:
-        rows = run_sql_json(dsn, "SELECT pg_is_in_recovery() AS in_recovery, "
-                                 "(SELECT count(*) FROM pg_stat_replication) AS replicas")
-        return rows[0]
-    except Exception:
-        return {"in_recovery": False, "replicas": 0}
-
-
 def fetch_indexes(dsn: str):
     rows = run_sql_json(dsn, INDEX_QUERY)
     for r in rows:
@@ -129,18 +115,15 @@ def _mb(b) -> float:
 def check_unused(idx: dict, stats_since: str = "불명", ha: dict | None = None) -> IndexIssue | None:
     if idx["idx_scan"] != 0 or idx["is_constraint"]:
         return None
-    ha = ha or {}
-    note = ""
-    if ha.get("replicas") or ha.get("in_recovery"):
-        note = (" ⚠ HA 구성: 이 값은 이 노드 통계만 반영 — 스탠바이에서 조회용으로 쓰이는 인덱스일 수 있으니 "
-                "모든 노드의 pg_stat_user_indexes 를 확인하기 전에는 삭제 금지.")
+    note = " " + nodes.note(ha) + "." if ha and ha["ha"] else ""
     return IndexIssue(
         "unused", "medium", idx["index_name"], idx["table_name"],
         f"한 번도 사용 안 됨 (idx_scan=0, {_mb(idx['index_bytes'])} MB 차지)",
         {"idx_scan": 0, "index_mb": _mb(idx["index_bytes"]), "stats_since": stats_since,
-         "columns": idx["columns"], "ha": ha},
+         "columns": idx["columns"], "idx_scan_by_node": idx.get("idx_scan_by_node", {}),
+         "nodes": ha["nodes"] if ha else [], "nodes_missing": ha["missing"] if ha else 0},
         "검토 후 삭제 고려. 가끔 쓰는(월말 배치 등) 인덱스이거나 "
-        f"통계 수집 시작({stats_since})이 최근이면 아직 판단 이름." + note)
+        f"통계 수집 시작({stats_since})이 최근이면 아직 판단하기 이르다." + note)
 
 
 def check_rarely_used(idx: dict, min_scans: int) -> IndexIssue | None:
@@ -266,10 +249,20 @@ def pgstattuple_available(dsn: str) -> bool:
         return False
 
 
-def diagnose(dsn: str, min_scans: int, exact_bloat: bool = False) -> list:
+def report(dsn: str, min_scans: int, exact_bloat: bool = False, others: list | None = None) -> dict:
+    """index-check 의 JSON 본문."""
+    ha = nodes.collect(dsn, others)
+    issues = diagnose(dsn, min_scans, exact_bloat, ha=ha)
+    return {"stats_since": fetch_stats_reset(dsn), "nodes": ha["nodes"], "nodes_missing": ha["missing"],
+            "issues": [asdict(i) for i in issues]}
+
+
+def diagnose(dsn: str, min_scans: int, exact_bloat: bool = False, others: list | None = None,
+             ha: dict | None = None) -> list:
     indexes = fetch_indexes(dsn)
     stats_since = fetch_stats_reset(dsn)
-    ha = fetch_ha_state(dsn)
+    ha = ha or nodes.collect(dsn, others)
+    nodes.merge(indexes, ha)
     exact = exact_bloat and pgstattuple_available(dsn)
     issues = []
     for idx in indexes:
@@ -293,33 +286,11 @@ LABEL = {"unused": "안 쓰는 인덱스", "rarely_used": "거의 안 쓰는 인
 
 
 def format_report(issues: list) -> str:
+    """issues: report()["issues"]"""
     if not issues:
         return "=== 인덱스 점검 ===\n  특이사항 없음. 인덱스 상태 양호."
     out = ["=== 인덱스 점검 ==="]
     for x in issues:
-        out += [f"{SEV.get(x.severity, '[  ]')} {LABEL.get(x.issue, x.issue)} @{x.table_name}.{x.index_name}",
-                f"      {x.message}", f"      → {x.suggestion}"]
+        out += [f"{SEV.get(x['severity'], '[  ]')} {LABEL.get(x['issue'], x['issue'])} @{x['table_name']}.{x['index_name']}",
+                f"      {x['message']}", f"      → {x['suggestion']}"]
     return "\n".join(out)
-
-
-def main() -> int:
-    ap = argparse.ArgumentParser(description="인덱스 상태 점검 (카탈로그 기반)")
-    ap.add_argument("--dsn", required=True, help='psql DSN, 예: "dbname=postgres"')
-    ap.add_argument("--min-scans", type=int, default=50,
-                    help="이 횟수 미만 사용은 '거의 안 씀'으로 표시 (기본 50)")
-    ap.add_argument("--exact-bloat", action="store_true",
-                    help="pgstattuple 의 pgstatindex 로 블로트 실측 (인덱스 전체를 읽음)")
-    ap.add_argument("--format", choices=["text", "json"], default="text")
-    args = ap.parse_args()
-    try:
-        issues = diagnose(args.dsn, args.min_scans, args.exact_bloat)
-    except Exception as e:
-        print(f"오류: {e}", file=sys.stderr)
-        return 1
-    print(json.dumps([asdict(i) for i in issues], ensure_ascii=False, indent=2)
-          if args.format == "json" else format_report(issues))
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

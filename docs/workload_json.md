@@ -14,6 +14,7 @@
 | 필드 | 형 | 내용 |
 |---|---|---|
 | `schema_version` | int | 이 형식의 버전 |
+| `command` | string | `"workload"` |
 | `generated_at` | string | 생성 시각 (ISO 8601, UTC) |
 | `database` | string | 진단한 DB |
 | `server_version` / `server_version_num` | string / int | 예: `"18.7"` / `180007` |
@@ -22,6 +23,7 @@
 | `summary` | object | 아래 |
 | `indexes` | array | 추천 인덱스, 우선순위 순 |
 | `cleanup` | object | 기존 인덱스 정리 후보 (아래) |
+| `statistics` | array | `CREATE STATISTICS` 추천 (아래) |
 | `queries` | array | 진단한 쿼리 |
 | `skipped` | array | 건너뛴 쿼리와 이유 |
 | `excluded_candidates` | array | 추천에서 뺀 후보 `{ddl, reason, detail}` |
@@ -72,7 +74,9 @@
 |---|---|
 | `items` | 정리 후보 (아래). 없으면 빈 배열 |
 | `stats_since` | 사용 횟수(`idx_scan`) 집계 시작. 알 수 없으면 `"불명"`, 후보가 없으면 null |
-| `ha` | 스탠바이가 있거나 스탠바이에서 실행함. true 면 `idx_scan` 은 이 노드만의 값 |
+| `ha` | 스탠바이가 있거나 스탠바이에서 실행함. `idx_scan` 은 `nodes` 의 합계 |
+| `nodes` | 사용 횟수를 확인한 노드 `{node, standby, stats_since}`. `node` 는 `호스트:포트`, `standby` 는 bool |
+| `nodes_missing` | 확인하지 못한 노드 수(최소). 0 이 아니면 `unused` 를 믿지 말 것 (`--node` 로 추가) |
 
 | `cleanup.items[]` | 내용 |
 |---|---|
@@ -80,9 +84,23 @@
 | `reasons` | `replaced` 추천이 대신함, `duplicate` 중복, `unused` 사용 기록 없음, `invalid`. 여러 개일 수 있음 |
 | `covered_by` | 대신하는 추천 또는 기존 인덱스. 없으면 null |
 | `ddl` | `DROP INDEX CONCURRENTLY ...;` (출력만 함) |
-| `size_bytes` / `idx_scan` | 크기 / 사용 횟수 |
+| `size_bytes` / `idx_scan` | 크기 / 사용 횟수 (확인한 노드의 합계) |
+| `idx_scan_by_node` | 노드별 사용 횟수 `{"호스트:포트": 횟수}` |
 | `write_rows` / `estimated_write_saved_ms` | 지우면 줄어드는 쓰기 행 수 / 추정 시간 |
 | `workload_checked` | 숨겨도 **진단한** 쿼리가 나빠지지 않는 것을 확인했는지. 건너뛴 쿼리(`summary.skipped`)는 포함하지 않음 |
+
+## statistics[]
+
+추정 행 수와 호출당 실제 행 수가 10배 이상 다르고, 테이블 표본(최대 3만 행)에서 컬럼끼리 얽힌 것이 확인된 경우만 들어갑니다.
+
+| 필드 | 내용 |
+|---|---|
+| `table` / `columns` | 대상 |
+| `kind` | `dependencies` (`=` 조건) / `ndistinct` (`GROUP BY`) |
+| `ddl` / `analyze` | 실행할 문장 2개 (출력만 함) |
+| `correlation_pct` | 표본에서 확인한 정도 (%). 100 이면 한 컬럼이 다른 컬럼을 완전히 정함 |
+| `message` | 사람이 읽는 설명 |
+| `queries` | 관련 쿼리 `{queryid, rank, estimated_rows, actual_rows}`. `estimated_rows` 지금 추정, `actual_rows` 호출당 실제 |
 
 ## queries[] 와 skipped[] 공통
 
@@ -99,7 +117,7 @@
 | 필드 | 내용 |
 |---|---|
 | `plan_type` | `generic` ($n 을 둔 일반 계획) / `literal` (값이 없거나 그대로 있는 쿼리) |
-| `cost` | 현재 cost |
+| `cost` | 현재 cost. `skew[].by_value` 가 있으면 두 값의 cost 를 비율로 가중 평균한 값 |
 | `cost_after` | 추천 인덱스를 **모두** 적용했을 때 cost (hypopg 없으면 null) |
 | `tables` | 읽는 테이블 (파티션은 자식 이름) |
 | `findings` | 규칙 진단 `{rule, severity, node_type, relation, message, evidence, suggestion}`. severity: high / medium / low / info. `evidence` 내용은 규칙마다 다르며 고정하지 않음 |
@@ -116,7 +134,17 @@
 | `assumed_pct` | 일반 계획이 가정한 비율 (%) |
 | `rarest_pct` / `commonest_pct` | 통계상 가장 드문 / 흔한 값의 비율 (%) |
 | `message` | 사람이 읽는 설명 |
+| `by_value` | 통계의 흔한 값 / 드문 값을 넣어 본 결과 (아래). 쿼리마다 쏠림이 가장 큰 컬럼 하나만. 나머지는 null |
 | `partial_index` | 드문 값만 담는 인덱스를 확인한 결과 또는 null: `ddl_template` (값 자리는 `<드문 값>`), `cost_before`, `cost_after`, `estimated_size_bytes` |
+
+`queries[].skew[].by_value` : 점수에 반영된 값별 cost. 실제 값은 넣지 않습니다.
+
+| 필드 | 내용 |
+|---|---|
+| `common_share_pct` | 흔한 값으로 조회하는 비율 (%) |
+| `basis` | 그 비율의 근거. `rows` 호출당 반환 행 수로 계산 / `frequency` 알 수 없어 값의 빈도만큼 조회한다고 가정 |
+| `common_cost` / `rare_cost` | 흔한 값 / 드문 값일 때 현재 cost |
+| `common_cost_after` / `rare_cost_after` | 추천 인덱스를 모두 적용했을 때 (hypopg 없으면 null) |
 
 ## skipped[] 만
 
