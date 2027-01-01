@@ -18,6 +18,7 @@ pgtune.py  —  규칙 기반 PostgreSQL 쿼리 튜닝 (AI 없음, 표준 라이
   hint         힌트 1개를 pg_hint_plan 으로 실험 (예: --hint "HashJoin(a b)")
   stats        쿼리에 쓰인 테이블 통계 / vacuum 상태
   index-check  DB 전체 인덱스 점검 (미사용 / 중복 / 비대)
+  health       DB 전체 상태 점검 (VACUUM / 외래키 / 시퀀스 / 설정 / 복제 슬롯 등)
 
   예)
     python3 pgtune.py tune --dsn "host=... dbname=app user=postgres" --sql "SELECT ..."
@@ -41,6 +42,7 @@ from datetime import datetime, timezone
 import analyzer
 import effect
 import extstats
+import health
 import htmlreport
 import verifier
 import hint_verifier
@@ -53,7 +55,7 @@ import upgrade
 import workload
 
 
-VERSION = "1.1.0"          # setup.py, manifest.json 과 같아야 함 (테스트로 확인)
+VERSION = "1.2.0"          # setup.py, manifest.json 과 같아야 함 (테스트로 확인)
 SCHEMA_VERSION = 1         # tune / analyze / verify / hint / stats / index-check 의 JSON. docs/json.md
 
 
@@ -245,6 +247,25 @@ def cmd_index_check(a) -> int:
     return 0
 
 
+def _ram(s: str) -> int:
+    try:
+        return health.parse_size(s)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(str(e))
+
+
+def cmd_health(a) -> int:
+    r = health.run(a.dsn, a.ram, a.only)
+    report = health.format_report(r)
+    if a.format == "json":
+        _print_json("health", r)
+    else:
+        print(report)
+    if not a.no_log:
+        tunelog.write("health", r["database"], report, dsn=a.dsn)
+    return 0
+
+
 def cmd_workload(a) -> int:
     r = workload.run(a.dsn, a.db, a.top, a.sort, a.min_calls, a.search_path, a.write_cost_us, a.node)
     report = workload.format_report(r)
@@ -415,7 +436,7 @@ def build_parser():
 
     rp = sub.add_parser("report", help="JSON 결과를 HTML 리포트 파일 하나로")
     rp.add_argument("--in", dest="input", required=True, action="append",
-                    help="workload / compare / effect / plan-log / index-check 의 JSON 파일. 여러 번 지정 가능")
+                    help="workload / compare / effect / plan-log / index-check / health 의 JSON 파일. 여러 번 지정 가능")
     rp.add_argument("--out", required=True, help="만들 HTML 파일 (권한 600)")
     rp.add_argument("--title", default="PostgreSQL 성능 점검 리포트")
     rp.add_argument("--author", default="", help="작성자 (표지에 표시)")
@@ -444,6 +465,13 @@ def build_parser():
     c.add_argument("--exact-bloat", action="store_true", help="pgstatindex 로 블로트 실측 (인덱스 전체 읽음)")
     c.add_argument("--node", action="append", help=node_help)
     c.set_defaults(func=cmd_index_check)
+
+    hc = sub.add_parser("health", help="DB 전체 상태 점검 (VACUUM / 외래키 / 시퀀스 / 설정 / 복제 슬롯 등)")
+    common(hc, need_sql=False)
+    hc.add_argument("--ram", type=_ram, help="서버 메모리 (예: 64GB). 권한이 있으면 서버에서 읽으므로 생략 가능")
+    hc.add_argument("--only", action="append", choices=list(health.CHECKS), help="이 분야만 점검 (여러 번 지정 가능)")
+    hc.add_argument("--no-log", action="store_true")
+    hc.set_defaults(func=cmd_health)
     return p
 
 

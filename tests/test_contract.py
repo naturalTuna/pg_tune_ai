@@ -32,6 +32,7 @@ OPTIONS = {
     "index-check": "--dsn --format --min-scans --exact-bloat --node",
     "plan-log": "--file --dsn --top --min-ms --log-db --search-path --write-cost-us --format --no-log",
     "effect": "--before --dsn --min-calls --format --no-log",
+    "health": "--dsn --format --ram --only --no-log",
     "report": "--in --out --title --author --force",
 }
 FIELDS = {
@@ -41,6 +42,7 @@ FIELDS = {
     "verify": "index_ddl baseline_cost indexed_cost improvement_pct adopted_by_planner scan_before scan_after",
     "stats": "tables",
     "index-check": "database server_version stats_since nodes nodes_missing issues",
+    "health": "database server_version standby stats_since ram_bytes ram_source summary findings skipped",
 }
 HEAD = ["schema_version", "command", "generated_at"]
 
@@ -83,7 +85,7 @@ class ContractTest(unittest.TestCase):
                              "CREATE TABLE pgtune_ct.t AS SELECT g AS a, g AS b FROM generate_series(1, 20000) g;"
                              "CREATE EXTENSION IF NOT EXISTS hypopg; ANALYZE pgtune_ct.t;")
         sql = ["--sql", "SELECT * FROM pgtune_ct.t WHERE a = 5"]
-        args = {"tune": sql + ["--no-log"], "analyze": sql, "stats": sql, "index-check": [],
+        args = {"tune": sql + ["--no-log"], "analyze": sql, "stats": sql, "index-check": [], "health": ["--no-log"],
                 "verify": sql + ["--index", "CREATE INDEX ON pgtune_ct.t (a)"]}
         doc = read("docs/json.md")
         try:

@@ -18,13 +18,15 @@ from datetime import datetime
 from html import escape
 
 import effect
+import health
 import index_check
 import upgrade
 import workload
 
-ORDER = ("effect", "workload", "plan-log", "compare", "index-check")
+ORDER = ("effect", "workload", "plan-log", "compare", "index-check", "health")
 NAME = {"effect": "적용 전후 실제 시간", "workload": "느린 쿼리와 추천 인덱스", "plan-log": "느린 실행 로그 진단",
-        "compare": "업그레이드 전후 계획 비교", "index-check": "인덱스 상태 점검"}
+        "compare": "업그레이드 전후 계획 비교", "index-check": "인덱스 상태 점검",
+        "health": "DB 상태 점검"}
 SEV = {"high": ("심각", "bad"), "medium": ("주의", "warn"), "low": ("참고", "mute"), "info": ("정보", "mute")}
 
 CSS = """
@@ -238,7 +240,27 @@ def sec_index(r: dict) -> H:
     return join(*L)
 
 
-SECTION = {"workload": sec_workload, "plan-log": sec_planlog, "effect": sec_effect, "compare": sec_compare, "index-check": sec_index}
+def sec_health(r: dict) -> H:
+    s = r["summary"]
+    L = [tag("p", f"{r['database']} (PostgreSQL {r['server_version']})" + (", 스탠바이" if r["standby"] else "")
+             + (f", 서버 메모리 {health.size(r['ram_bytes'])}" if r["ram_bytes"] else ""), "meta"),
+         facts([("심각", f"{s['high']}건"), ("주의", f"{s['medium']}건"), ("참고", f"{s['low'] + s['info']}건")])]
+    if not r["findings"]:
+        L.append(tag("p", "특이사항이 없습니다."))
+    for cat, name in health.CATEGORY.items():
+        fs = [f for f in r["findings"] if f["category"] == cat]
+        if not fs:
+            continue
+        L.append(tag("h3", name))
+        for f in fs:
+            label, cls = SEV[f["severity"]]
+            L.append(H('<div class="q">' + join(
+                tag("p", H(f"{tag('span', label, cls)} {e(health.title(f))}")),
+                tag("p", "조치: " + f["suggestion"], "note"), tag("pre", "\n".join(f["sql"])) if f["sql"] else "") + "</div>"))
+    return join(*L)
+
+
+SECTION = {"workload": sec_workload, "plan-log": sec_planlog, "effect": sec_effect, "compare": sec_compare, "index-check": sec_index, "health": sec_health}
 
 
 def load(path: str) -> dict:
@@ -249,7 +271,7 @@ def load(path: str) -> dict:
             raise ValueError(f"{path}: JSON 이 아님 (--format json --no-log > 파일 로 저장한 결과가 필요)")
     cmd = d.get("command") if isinstance(d, dict) else None
     if cmd not in SECTION:
-        raise ValueError(f"{path}: 리포트로 만들 수 없는 파일 (가능: {', '.join(ORDER)} 의 1.0 이상 JSON)")
+        raise ValueError(f"{path}: 리포트로 만들 수 없는 파일 (가능: {', '.join(ORDER)} 의 JSON)")
     if d.get("schema_version") != 1:
         raise ValueError(f"{path}: 형식 버전 {d.get('schema_version')} 은 지원하지 않음")
     return d

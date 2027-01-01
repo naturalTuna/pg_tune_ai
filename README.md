@@ -54,6 +54,7 @@ pip3 install .                    # 또는 설치 → pgtune 명령
 | `verify` | 인덱스 1개를 hypopg 로 검증 |
 | `hint` | 힌트 1개를 pg_hint_plan 으로 실험 (`--hint "HashJoin(o c)"`) |
 | `stats` | 쿼리에 쓰인 테이블 통계 / vacuum 상태 |
+| `health` | DB 전체 상태 점검: VACUUM, 외래키, 시퀀스, 설정, 복제 슬롯 ([아래](#db-상태-점검-health)) |
 | `index-check` | DB 전체 인덱스 점검 (미사용 / 중복 / INVALID / 큰 인덱스, `--exact-bloat` 실측) |
 
 공통 옵션: `--format json` (형식: [docs/json.md](docs/json.md)). 전역 `--version`, `--statement-timeout 30s`, `--lock-timeout 5s` (서브커맨드 앞에 지정)
@@ -222,6 +223,26 @@ auto_explain.log_timing = off         # 그 부담을 줄임
 - stderr / csvlog / jsonlog 를 자동으로 구분하고 `.gz` 도 읽습니다. syslog 로 보낸 로그는 지원하지 않습니다
 - 로그에는 실제 값이 있지만 출력에서는 `?` 로 가립니다
 - PL/pgSQL 함수 안의 쿼리는 변수 이름이 그대로 남아 `--dsn` 검증을 못 할 수 있습니다 (로그 진단은 됨)
+
+### DB 상태 점검 (`health`)
+
+```bash
+python3 pgtune.py health --dsn "..." --ram 64GB
+python3 pgtune.py health --dsn "..." --only vacuum --only schema
+```
+
+| 분야 | 점검하는 것 |
+|---|---|
+| `vacuum` | 트랜잭션 ID 소진, 밀린 autovacuum, 정리를 막는 긴 트랜잭션, 빈 공간(추정), 낡은 통계, 낮은 HOT 비율 |
+| `schema` | 인덱스 없는 외래키, 끝나 가는 시퀀스, 기본키 없는 테이블 |
+| `config` | `fsync` 등 위험한 설정, 메모리, 체크포인트, `work_mem`, 재시작을 기다리는 설정 |
+| `activity` | WAL 을 붙잡은 복제 슬롯, 접속 수, 잠금 대기, 데이터 페이지 손상, 전체 스캔이 많은 테이블 |
+
+- 카탈로그와 통계 뷰만 읽습니다. 테이블 데이터는 읽지 않습니다
+- `work_mem` 은 임시 파일을 쓴 쿼리 전체를 보고 정합니다. 64MB 가 넘게 필요한 쿼리는 전체 설정 대신 그 쿼리에만 지정하도록 따로 보여줍니다
+- 서버 메모리는 권한(superuser 또는 `pg_read_server_files`)이 있으면 서버에서 읽습니다. 없거나 컨테이너면 `--ram` 으로 지정하세요
+- 메모리 권장값은 **전용 DB 서버** 기준의 출발점입니다
+- 통계 뷰는 노드마다 따로라서, VACUUM 항목은 프라이머리에서 실행해야 합니다
 
 ### 제출용 리포트 (`report`)
 

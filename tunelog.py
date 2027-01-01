@@ -31,7 +31,8 @@ LOG_DIR = "pgtune_log"
 
 # 서브커맨드 → 파일명 접두(라벨)
 KIND_LABEL = {"analyze": "analyze", "verify": "verify", "tune": "tune", "hint": "hint",
-              "workload": "workload", "compare": "compare", "effect": "effect", "plan-log": "plan-log"}
+              "workload": "workload", "compare": "compare", "effect": "effect", "plan-log": "plan-log",
+              "health": "health"}
 
 
 def query_id(source: str | None) -> str:

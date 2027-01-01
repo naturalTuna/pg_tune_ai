@@ -5,7 +5,7 @@
 | 공통 필드 | 내용 |
 |---|---|
 | `schema_version` | 이 형식의 버전. 필드 추가는 올리지 않음 |
-| `command` | `tune`, `workload`, `compare`, `analyze`, `verify`, `hint`, `stats`, `index-check`, `plan-log`, `effect` |
+| `command` | `tune`, `workload`, `compare`, `analyze`, `verify`, `hint`, `stats`, `index-check`, `plan-log`, `effect`, `health` |
 | `generated_at` | 생성 시각 (ISO 8601, UTC) |
 
 `workload` 는 [workload_json.md](workload_json.md), `compare` 는 [compare_json.md](compare_json.md). 나머지는 아래입니다.
@@ -107,3 +107,22 @@
 | `issues` | `{issue, severity, index_name, table_name, message, evidence, suggestion}` |
 
 `issue`: `unused`, `rarely_used`, `duplicate`, `large_index`, `bloated`, `invalid`
+
+## health
+
+| 필드 | 내용 |
+|---|---|
+| `database` / `server_version` / `standby` / `stats_since` | 대상. 스탠바이면 VACUUM / 체크포인트 항목은 점검하지 않음 |
+| `ram_bytes` / `ram_source` | 서버 메모리와 출처 (`option` `--ram`, `server` 서버에서 읽음). 모르면 null |
+| `summary` | 심각도별 개수 `high`, `medium`, `low`, `info` |
+| `findings` | `{category, check, severity, object, message, suggestion, sql, evidence}`. 심각도 순 |
+| `skipped` | 권한 등으로 점검하지 못한 것 `{category, check, message}` |
+
+`category`: `vacuum`, `schema`, `config`, `activity`. `object` 는 테이블, 설정, pid 등이고 없으면 null. `sql` 은 실행할 문장 배열(없으면 빈 배열).
+
+| `category` | `check` |
+|---|---|
+| `vacuum` | `xid_wraparound`, `long_transaction`, `prepared_transaction`, `autovacuum_off`, `dead_tuples`, `vacuum_threshold`, `stale_statistics`, `low_hot_update`, `table_bloat` |
+| `schema` | `fk_without_index`, `sequence_exhaustion`, `no_primary_key` |
+| `config` | `unsafe_setting`, `pending_restart`, `memory_setting`, `checkpoint`, `work_mem`, `work_mem_query`, `no_pg_stat_statements`, `random_page_cost`, `idle_timeout` |
+| `activity` | `checksum_failure`, `cache_hit`, `deadlocks`, `replication_slot`, `connections`, `lock_wait`, `heavy_seq_scan` |

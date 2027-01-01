@@ -215,15 +215,16 @@ class FieldIntegrationTest(unittest.TestCase):
         sn = self.path("s.json")
         self.cli("snapshot", "--dsn", self.dsn, "--out", sn)
         c = self.path("c.json", self.cli("compare", "--before", sn, "--dsn", self.dsn, "--no-log", "--format", "json"))
+        h = self.path("h.json", self.cli("health", "--dsn", self.dsn, "--no-log", "--format", "json"))
         out = self.path("r.html")
-        args = ["report", "--out", out] + [a for f in (w, e, i, p, c) for a in ("--in", f)]
+        args = ["report", "--out", out] + [a for f in (w, e, i, p, c, h) for a in ("--in", f)]
         self.cli(*args)
         self.cli(*args, rc=1)                                       # 있는 파일은 덮어쓰지 않음
         self.assertEqual(oct(os.stat(out).st_mode & 0o777), "0o600")
         with open(out, encoding="utf-8") as f:
             html = f.read()
         for name in htmlreport.NAME.values():
-            self.assertIn(name, html)
+            self.assertTrue(name in html, name)
 
     def test_plan_log_verified(self):
         """로그의 쿼리를 실제 DB 에서 hypopg 로 검증."""
