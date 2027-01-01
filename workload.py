@@ -452,6 +452,11 @@ def has_params(sql: str) -> bool:
     return bool(_PARAM.search(sqlguard.code_only(sql)))
 
 
+def max_param(sql: str) -> int:
+    """가장 큰 $n. 없으면 0."""
+    return max([int(p[1:]) for p in _PARAM.findall(sqlguard.code_only(sql))], default=0)
+
+
 def _sub_code(rx, repl, sql: str) -> str:
     """주석 / 문자열 밖에서만 치환 (code_only 는 원문과 길이가 같음)."""
     out, pos = [], 0
@@ -532,7 +537,14 @@ class Explainer:
         for i, d in enumerate(ddls or []):
             variables[f"pgtune_d{i}"] = sqlguard.index_ddl(d)
             body += [f"SELECT '{mark}';", f"SELECT indexrelid FROM {self.hypopg}.hypopg_create_index(:'pgtune_d{i}');"]
+        if any(q.get("prepare") for q in queries):
+            body.append("SELECT set_config('plan_cache_mode', 'force_generic_plan', true);")
         for q in queries:
+            if q.get("prepare"):      # $n 개수. 값은 NULL 로 넘기지만 일반 계획이라 쓰이지 않음 (PG12+)
+                body += [f"PREPARE {mark.lower()} AS {sqlguard.single_statement(q['sql'])}\n;", f"SELECT '{mark}';",
+                         f"EXPLAIN (VERBOSE, SETTINGS, FORMAT JSON) EXECUTE {mark.lower()}({', '.join(['NULL'] * q['prepare'])});",
+                         f"DEALLOCATE {mark.lower()};"]
+                continue
             opts = "GENERIC_PLAN, " if q["generic"] else ""
             # 쿼리가 -- 주석으로 끝나도 ';' 가 먹히지 않게 줄바꿈
             body += [f"SELECT '{mark}';",

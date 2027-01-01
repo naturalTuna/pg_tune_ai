@@ -8,6 +8,8 @@ pgtune.py  —  규칙 기반 PostgreSQL 쿼리 튜닝 (AI 없음, 표준 라이
   tune         ★ 전체: 진단 → 테이블 통계 → 인덱스 후보(hypopg) → 실행계획 대안(pg_hint_plan)
                        → 설정 실험(work_mem / jit) → 우선순위 추천
   workload     느린 쿼리 Top N 일괄 진단 (pg_stat_statements) → 여러 쿼리에 도움 되는 인덱스를 묶어서 추천
+  snapshot     상위 쿼리의 실행계획을 파일로 저장 (업그레이드 전 구버전에서)
+  compare      저장한 계획과 신버전의 계획 비교 → 바뀐 쿼리만 표시
   analyze      진단만 (규칙 + 핫스팟 + 후보 목록)
   verify       인덱스 1개를 hypopg 로 검증
   hint         힌트 1개를 pg_hint_plan 으로 실험 (예: --hint "HashJoin(a b)")
@@ -39,6 +41,7 @@ import stats_check
 import index_check
 import tunelog
 import pgexec
+import upgrade
 import workload
 
 
@@ -216,6 +219,34 @@ def cmd_workload(a) -> int:
     return 0
 
 
+def cmd_snapshot(a) -> int:
+    src = upgrade.load_snapshot(a.queries)["queries"] if a.queries else None
+    s = upgrade.snapshot(a.dsn, a.db, a.top, a.sort, a.min_calls, a.search_path, src)
+    upgrade.save(a.out, s, a.force)
+    bad = sum(1 for q in s["queries"] if q["error"])
+    print(f"저장: {a.out} (PostgreSQL {s['server_version']}, 쿼리 {len(s['queries'])}개, 계획을 못 구한 것 {bad}개)")
+    for q in s["queries"]:
+        if q["error"]:
+            print(f"  #{q['rank']} {workload._one_line(q['query'], 80)}\n      {q['error']}")
+    print("쿼리 원문이 들어 있으니 파일 취급에 주의")
+    return 0
+
+
+def cmd_compare(a) -> int:
+    before = upgrade.load_snapshot(a.before)
+    if a.after:
+        after = upgrade.load_snapshot(a.after)
+    else:
+        sp = a.search_path if a.search_path is not None else before.get("search_path")
+        after = upgrade.snapshot(a.dsn, a.db, search_path=sp, queries=before["queries"])
+    r = upgrade.compare(before, after)
+    report = upgrade.format_report(r, a.all)
+    print(json.dumps(r, ensure_ascii=False, indent=2) if a.format == "json" else report)
+    if not a.no_log:
+        tunelog.write("compare", f"{r['before']['server_version']} {r['after']['server_version']}", report, dsn=a.dsn)
+    return 0
+
+
 def _positive(s: str) -> int:
     n = int(s)
     if n < 1:
@@ -267,6 +298,30 @@ def build_parser():
                    help="인덱스 1개가 쓰기 1행에 더하는 시간 가정, 마이크로초 (기본 10, 0 이면 쓰기 부담 무시)")
     w.add_argument("--no-log", action="store_true")
     w.set_defaults(func=cmd_workload)
+
+    sn = sub.add_parser("snapshot", help="상위 쿼리의 실행계획을 파일로 저장 (업그레이드 비교용)")
+    sn.add_argument("--dsn", required=True)
+    sn.add_argument("--out", required=True, help="저장할 파일 (권한 600)")
+    sn.add_argument("--force", action="store_true", help="이미 있는 파일을 덮어씀")
+    sn.add_argument("--queries", help="pg_stat_statements 대신 이 스냅샷 파일의 쿼리로 계획을 뜸")
+    sn.add_argument("--top", type=_positive, default=100, help="쿼리 수 (기본 100)")
+    sn.add_argument("--sort", choices=list(workload.SORTS), default="total")
+    sn.add_argument("--min-calls", type=_positive, default=1)
+    sn.add_argument("--db", help="대상 DB (기본: 접속한 DB)")
+    sn.add_argument("--search-path", help="스키마를 생략한 쿼리를 해석할 search_path")
+    sn.set_defaults(func=cmd_snapshot)
+
+    cp = sub.add_parser("compare", help="업그레이드 전후 실행계획 비교")
+    cp.add_argument("--before", required=True, help="구버전에서 snapshot 으로 만든 파일")
+    g = cp.add_mutually_exclusive_group(required=True)
+    g.add_argument("--dsn", help="신버전 접속 정보 (같은 쿼리의 계획을 바로 떠서 비교)")
+    g.add_argument("--after", help="신버전에서 snapshot --queries 로 만든 파일")
+    cp.add_argument("--db", help="신버전의 대상 DB (기본: 접속한 DB)")
+    cp.add_argument("--search-path", help="기본은 구버전 스냅샷과 같은 값")
+    cp.add_argument("--all", action="store_true", help="바뀌지 않은 쿼리도 표시")
+    cp.add_argument("--format", choices=["text", "json"], default="text")
+    cp.add_argument("--no-log", action="store_true")
+    cp.set_defaults(func=cmd_compare)
 
     an = sub.add_parser("analyze", help="진단만")
     an.add_argument("--dsn"); an.add_argument("--sql"); an.add_argument("--plan-file")
