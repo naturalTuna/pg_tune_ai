@@ -2,8 +2,13 @@
 
 버전은 `setup.py` 와 `manifest.json` 의 `version`, git 태그 `vX.Y.Z`, 릴리스 파일 `pgtune-X.Y.Z.tar.gz` 가 모두 같습니다.
 
-## [Unreleased]
+## [0.4.0] - 2027-01-01
 
+- **`workload` 명령 추가**: pg_stat_statements 상위 N개 쿼리를 한 번에 진단하고, 여러 쿼리에 도움 되는 인덱스를 묶어 우선순위로 추천
+  - `$1` 이 있는 쿼리도 값 입력 없이 진단 (`EXPLAIN (GENERIC_PLAN)`, PG16+). PG15 이하는 건너뛰고 이유 표시
+  - 기존 인덱스와 겹치는 추천은 제외, 대체될 수 있는 기존 인덱스는 따로 표시
+  - JSON 출력 형식 문서화: `docs/workload_json.md` (`schema_version` 1)
+- `tune` / `analyze`: 이미 인덱스를 타는 쿼리의 `sort_for_limit` 후보에 = 조건 컬럼이 빠지던 문제 수정 (`(created_at)` → `(cust_id, created_at)`)
 - 부르는 곳이 없는 코드 삭제: `ai` 명령용 SQL / 설정 검사(`readonly_query`, `guc_setting`), `get_plan_from_db`, `hypopg_available` (명령 동작은 그대로)
 
 ## [0.3.1] - 2026-12-31

@@ -1,0 +1,248 @@
+# -*- coding: utf-8 -*-
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgtune
+"""workload 통합 테스트 (기준 PG 18, 지원 13 ~ 19).
+
+  PGTUNE_TEST_DSN 필요. 대상 서버는 shared_preload_libraries 에 pg_stat_statements 가 있어야 함.
+  pgtune_wl DB 를 만들고 끝나면 지운다.
+  버전별로 결과가 다른 것($1 진단, skip scan, IN 목록)은 건너뛰지 않고 그 버전의 기대값을 검사한다.
+"""
+import json
+import os
+import subprocess
+import sys
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+import pgexec  # noqa: E402
+import workload  # noqa: E402
+
+DSN = os.environ.get("PGTUNE_TEST_DSN")
+DB = "pgtune_wl"
+
+SETUP = """
+CREATE SCHEMA app; CREATE SCHEMA ext;
+CREATE EXTENSION pg_stat_statements SCHEMA ext;
+CREATE EXTENSION hypopg SCHEMA ext;
+CREATE TABLE app.orders (id int PRIMARY KEY, status varchar(10), cust_id int, created_at timestamp, amt int,
+                         "Region" int, ref int, memo int, grp int, note text);
+INSERT INTO app.orders SELECT g, CASE WHEN g % 100 = 0 THEN 'A' ELSE 'B' END, 1 + g % 10000,
+  timestamp '2024-01-01' + (g % 50000) * interval '10 minutes', g % 1000, g % 50, g, g, g % 3, md5(g::text)
+  FROM generate_series(1, 100000) g;
+CREATE INDEX orders_ref ON app.orders (ref, memo);
+CREATE INDEX orders_cust ON app.orders (cust_id);
+CREATE TABLE app.p (id int, d date, v int) PARTITION BY RANGE (d);
+CREATE TABLE app.p1 PARTITION OF app.p FOR VALUES FROM ('2024-01-01') TO ('2024-07-01');
+CREATE TABLE app.p2 PARTITION OF app.p FOR VALUES FROM ('2024-07-01') TO ('2025-01-01');
+INSERT INTO app.p SELECT g, date '2024-01-01' + g % 360, g % 1000 FROM generate_series(1, 60000) g;
+ANALYZE;
+"""
+# (이름, 실행할 SQL, 반복)
+WORK = [
+    ("region_amt", 'SELECT * FROM app.orders WHERE "Region" = 3 AND amt = 53', 12),
+    ("amt", "SELECT * FROM app.orders WHERE amt = 7", 2),
+    ("in_list", 'SELECT id FROM app.orders WHERE "Region" IN (1, 2, 3) AND amt = 5', 2),
+    ("typed", "SELECT count(*) FROM app.orders WHERE created_at >= date '2024-03-01' "
+              "AND created_at < date '2024-03-01' + interval '1 day'", 2),
+    ("extract", "SELECT count(*) FROM app.orders WHERE extract(year FROM created_at) = 2030", 2),
+    ("part", "SELECT count(*) FROM app.p WHERE d = '2024-03-01' AND v = 3", 2),
+    ("upd", "UPDATE app.orders SET note = note WHERE amt = 11", 2),
+    ("like", "SELECT count(*) FROM app.orders WHERE note LIKE '%zzz%'", 2),
+    ("ambiguous", "SELECT 1 + 2, id FROM app.orders WHERE id = 5", 2),
+    ("no_param", "SELECT count(*) FROM app.orders WHERE amt IS NULL", 2),
+    ("no_schema", "SELECT count(*) FROM orders WHERE amt = 3", 2),
+    ("sort_limit", "SELECT * FROM app.orders WHERE cust_id = 5 ORDER BY created_at DESC LIMIT 3", 2),
+    ("once", "SELECT max(amt) FROM app.orders", 1),
+]
+
+
+@unittest.skipUnless(DSN, "PGTUNE_TEST_DSN 미설정")
+class WorkloadTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        pgexec.run_psql(DSN, f"DROP DATABASE IF EXISTS {DB};")
+        pgexec.run_psql(DSN, f"CREATE DATABASE {DB};")
+        cls.dsn = workload.db_dsn(DSN, DB)
+        pgexec.run_psql(cls.dsn, SETUP)
+        pgexec.run_psql(cls.dsn, "SELECT ext.pg_stat_statements_reset();")
+        pgexec.run_psql(cls.dsn, "".join("SET search_path = app;" * (n == "no_schema") + f"{s};\n" * k +
+                                         "RESET search_path;\n" * (n == "no_schema") for n, s, k in WORK))
+        cls.ver = workload.server_info(cls.dsn)["num"]
+        cls.generic = cls.ver >= 160000
+        cls.before = cls.snapshot()
+        cls.r = workload.run(cls.dsn, top=50, min_calls=2)
+
+    @classmethod
+    def tearDownClass(cls):
+        pgexec.run_psql(DSN, f"DROP DATABASE IF EXISTS {DB};")
+
+    @classmethod
+    def snapshot(cls):
+        return pgexec.run_psql(cls.dsn, "SELECT count(*), sum(hashtext(o::text)::bigint) FROM app.orders o; "
+                                        "SELECT indexrelid FROM pg_index ORDER BY 1;")
+
+    def find(self, part, where="queries"):
+        m = [q for q in self.r[where] if part in q["query"]]
+        self.assertEqual(len(m), 1, f"{where}: {part} → {[x['query'] for x in self.r['queries'] + self.r['skipped']]}")
+        return m[0]
+
+    def ddls(self):
+        return [x["ddl"] for x in self.r["indexes"]]
+
+    # --- 모든 버전 -----------------------------------------------------------
+    def test_nothing_changed(self):
+        self.assertEqual(self.snapshot(), self.before)
+
+    def test_no_param_query_diagnosed(self):
+        self.assertEqual(self.find("amt IS NULL")["plan_type"], "literal")
+
+    def test_min_calls_and_self_excluded(self):
+        texts = " ".join(q["query"] for q in self.r["queries"] + self.r["skipped"])
+        self.assertNotIn("max(amt)", texts)
+        self.assertNotIn("pg_stat_statements", texts)
+        self.assertNotIn("CREATE TABLE", texts)
+
+    def test_json_contract(self):
+        r = json.loads(json.dumps(self.r))
+        self.assertEqual(r["schema_version"], 1)
+        self.assertEqual(r["summary"]["queries"], len(r["queries"]) + len(r["skipped"]))
+        for q in r["queries"] + r["skipped"]:
+            self.assertIsInstance(q["queryid"], str)         # bigint 는 JS / Grafana 에서 깨짐
+        self.assertEqual([x["priority"] for x in r["indexes"]], list(range(1, len(r["indexes"]) + 1)))
+        saved = [x["estimated_saved_ms"] for x in r["indexes"]]
+        self.assertEqual(saved, sorted(saved, reverse=True))
+        with open(os.path.join(ROOT, "docs", "workload_json.md"), encoding="utf-8") as f:
+            doc = f.read()
+        keys = set(r) | set(r["summary"]) | {k for s in ("queries", "skipped", "indexes") for x in r[s] for k in x}
+        keys |= {k for x in r["indexes"] for q in x["queries"] for k in q}
+        self.assertEqual([k for k in sorted(keys) if f"`{k}`" not in doc], [])     # 문서에 없는 필드
+
+    def test_sort_and_top(self):
+        r = workload.run(self.dsn, top=1, min_calls=2, sort="calls")
+        got = r["queries"] + r["skipped"]
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0]["calls"], 12)
+
+    def test_other_db_from_dsn(self):
+        """pg_stat_statements 를 읽는 DB 와 진단할 DB 가 달라도 동작."""
+        pgexec.run_psql(DSN, "CREATE EXTENSION IF NOT EXISTS pg_stat_statements;")
+        r = workload.run(DSN, db=DB, top=50, min_calls=2)
+        self.assertEqual(r["database"], DB)
+        self.assertEqual([x["ddl"] for x in r["indexes"]], self.ddls())
+
+    def test_existing_indexes(self):
+        t = workload.fetch_tables(self.dsn, ["app.orders", "app.p1", "app.p"])
+        ixs = t["app.orders"]["indexes"]
+        self.assertEqual(workload.covered_by(["ref"], ixs), "app.orders_ref")
+        self.assertEqual(workload.replaceable(["cust_id", "amt"], ixs), ["app.orders_cust"])
+        self.assertEqual(workload.replaceable(["id", "amt"], ixs), [])          # PK 는 제외
+        self.assertEqual((t["app.p1"]["root"], t["app.p"]["partitioned"]), ("app.p", True))
+
+    def test_timeout_applied_even_with_dsn_options(self):
+        ex = workload.Explainer(self.dsn + " options='-c search_path=app'")
+        old, real, seen = pgexec.STATEMENT_TIMEOUT, pgexec.run_psql, []
+
+        def spy(dsn, script, variables=None):      # 같은 트랜잭션 끝에서 실제 적용된 값을 읽는다
+            seen.append(real(dsn, script.replace("ROLLBACK;", "SHOW statement_timeout;\nROLLBACK;"), variables))
+            return seen[-1]
+        pgexec.set_timeouts("7s")
+        pgexec.run_psql = spy
+        try:
+            ex.run([{"sql": "SELECT 1 FROM orders", "generic": False}])
+        finally:
+            pgexec.run_psql = real
+            pgexec.set_timeouts(old)
+        self.assertEqual(seen[0].strip().splitlines()[-1], "7s")
+
+    def test_low_privilege_message(self):
+        pgexec.run_psql(self.dsn, "DROP ROLE IF EXISTS pgtune_low;")
+        pgexec.run_psql(self.dsn, "CREATE ROLE pgtune_low LOGIN PASSWORD 'low-only';"
+                                  "GRANT USAGE ON SCHEMA ext TO pgtune_low;")
+        try:
+            clean, _ = workload.sqlguard.split_password(self.dsn)
+            low = clean + " user=pgtune_low password=low-only"
+            with self.assertRaises(RuntimeError) as cm:
+                workload.run(low, min_calls=1)
+            self.assertIn("pg_read_all_stats", str(cm.exception))
+        finally:
+            pgexec.run_psql(self.dsn, "DROP OWNED BY pgtune_low; DROP ROLE pgtune_low;")
+
+    def test_cli(self):
+        for fmt in ("text", "json"):
+            out = subprocess.run([sys.executable, os.path.join(ROOT, "pgtune.py"), "workload", "--dsn", self.dsn,
+                                  "--min-calls", "2", "--no-log", "--format", fmt], capture_output=True, text=True)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertIn("추천 인덱스" if fmt == "text" else '"schema_version": 1', out.stdout)
+
+    # --- 버전별 기대값 --------------------------------------------------------
+    def test_params(self):
+        if not self.generic:                                 # PG15 이하: 건너뛰고 이유 표시
+            self.assertTrue(self.r["skipped"])
+            self.assertEqual({q["reason"] for q in self.r["skipped"]}, {"generic_plan_unsupported"})
+            self.assertIn("PG16", self.r["skipped"][0]["message"])
+            self.assertEqual({q["plan_type"] for q in self.r["queries"]}, {"literal"})
+            self.assertNotIn("generic_plan", [x["code"] for x in self.r["limits"]])
+            return
+        self.assertEqual(self.find('"Region" = $1')["plan_type"], "generic")
+        self.assertIn("generic_plan", [x["code"] for x in self.r["limits"]])
+        self.assertIn("rewritten", [n["code"] for n in self.find("date $1")["notes"]])
+        self.assertIn("like_param", [n["code"] for n in self.find("LIKE $1")["notes"]])
+        self.find("extract")
+        self.assertEqual(self.find("$1 + $2, id", "skipped")["reason"], "explain_failed")
+        self.assertIn("--search-path", self.find("FROM orders WHERE amt = $1", "skipped")["message"])
+
+    def test_search_path_option(self):
+        r = workload.run(self.dsn, top=50, min_calls=2, search_path="app")
+        m = [q for q in r["queries" if self.generic else "skipped"] if "FROM orders WHERE amt" in q["query"]]
+        self.assertEqual(len(m), 1)
+        if self.generic:
+            self.assertEqual(m[0]["tables"], ["app.orders"])
+
+    def test_merge(self):
+        if not self.generic:
+            # 값이 없는 쿼리(amt IS NULL)만 진단되므로 그 후보 하나만 나옴
+            self.assertEqual(self.ddls(), ["CREATE INDEX ON app.orders (amt);"])
+            return
+        on_amt = [x for x in self.r["indexes"] if x["table"] == "app.orders" and "amt" in x["columns"]]
+        both = [x for x in on_amt if set(x["columns"]) == {"Region", "amt"}]
+        self.assertEqual(len(both), 1)                       # ("Region" = ?, amt = ?) 와 amt 단독이 하나로 묶임
+        self.assertEqual(len(on_amt), 1, self.ddls())
+        self.assertGreaterEqual(len(both[0]["queries"]), 3)
+        upd = self.find("UPDATE app.orders")
+        self.assertLess(upd["cost_after"], upd["cost"] * 0.5)
+        self.assertEqual(upd["index_priorities"], [both[0]["priority"]])
+
+    def test_partition(self):
+        if not self.generic:
+            return
+        msg = " ".join(f["message"] for f in self.find("app.p WHERE")["findings"])
+        self.assertNotIn("프루닝 실패", msg)
+        part = [x for x in self.r["indexes"] if x["table"] == "app.p"]
+        self.assertEqual(len(part), 1)
+        self.assertIsNone(part[0]["ddl_concurrently"])
+
+    def test_in_list_squashed(self):
+        if self.ver >= 180000:                               # PG18: IN 목록이 $1 /*, ... */ 로 합쳐짐
+            self.assertIn("in_list_squashed", [n["code"] for n in self.find("/*, ... */")["notes"]])
+        else:
+            codes = [n["code"] for q in self.r["queries"] for n in q["notes"]]
+            self.assertNotIn("in_list_squashed", codes)
+
+    def test_skip_scan(self):
+        """(grp, amt) 가 있을 때 amt 단독 인덱스의 추가 효과: PG18 은 skip scan 으로 5% 미만 → 따로 추천 안 함."""
+        if not self.generic:
+            return
+        ex = workload.Explainer(self.dsn, hypopg="ext")
+        q = [{"sql": "SELECT * FROM app.orders WHERE amt = $1", "generic": True}]
+        wide, one = "CREATE INDEX ON app.orders (grp, amt)", "CREATE INDEX ON app.orders (amt)"
+        base, c_wide, c_both = (ex.run(q, d)[0][0]["Plan"]["Total Cost"] for d in ([], [wide], [wide, one]))
+        extra = (c_wide - c_both) / base
+        if self.ver >= 180000:
+            self.assertLess(extra, workload.MIN_GAIN)
+        else:
+            self.assertGreater(extra, workload.MIN_GAIN)
+
+
+if __name__ == "__main__":
+    unittest.main()

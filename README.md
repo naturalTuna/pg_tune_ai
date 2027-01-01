@@ -11,6 +11,7 @@ EXPLAIN 실행계획을 **규칙엔진**으로 진단하고, 인덱스 후보는
 ```bash
 python3 pgtune.py tune --dsn "host=10.0.0.1 dbname=app user=postgres" --sql "SELECT ..."
 python3 pgtune.py tune ... --analyze      # 실제 실행해서 시간까지 비교 (항상 ROLLBACK)
+python3 pgtune.py workload --dsn "..." --top 20   # 느린 쿼리 Top N 일괄 진단
 ```
 
 ---
@@ -35,6 +36,7 @@ pip3 install .                    # 또는 설치 → pgtune 명령
 | hypopg | 인덱스 후보 검증 | `CREATE EXTENSION hypopg;` (어느 스키마든 자동 인식) |
 | pg_hint_plan | 실행계획 대안 실험 | 설치만. 세션에서 `LOAD` 하므로 superuser 계정 필요 |
 | pgstattuple | `index-check --exact-bloat` | `CREATE EXTENSION pgstattuple;` |
+| pg_stat_statements | `workload` (필수) | `shared_preload_libraries` 등록 후 재시작, `CREATE EXTENSION pg_stat_statements;` |
 
 ---
 
@@ -43,6 +45,7 @@ pip3 install .                    # 또는 설치 → pgtune 명령
 | 명령 | 내용 |
 |---|---|
 | `tune` | ★ 전체: 진단 → 테이블 통계 → 인덱스 후보(hypopg) → 실행계획 대안(pg_hint_plan) → 설정 실험 → 우선순위 추천 |
+| `workload` | ★ 느린 쿼리 Top N 일괄 진단 → 여러 쿼리에 도움 되는 인덱스를 묶어 우선순위 추천 ([아래](#워크로드-진단-workload)) |
 | `analyze` | 진단만 (규칙 + 핫스팟 + 후보 목록). `--plan-file plan.json` 으로 오프라인 진단 가능 |
 | `verify` | 인덱스 1개를 hypopg 로 검증 |
 | `hint` | 힌트 1개를 pg_hint_plan 으로 실험 (`--hint "HashJoin(o c)"`) |
@@ -51,6 +54,49 @@ pip3 install .                    # 또는 설치 → pgtune 명령
 
 공통 옵션: `--format json`, `--no-log`, `--analyze` / `--no-analyze`(기본),
 전역 `--statement-timeout 30s`, `--lock-timeout 5s` (서브커맨드 앞에 지정)
+
+### 워크로드 진단 (`workload`)
+
+pg_stat_statements 상위 N개 쿼리를 한 번에 진단합니다. 쿼리는 실행하지 않고 EXPLAIN 만 하며, 추천 SQL 도 출력만 합니다.
+
+```bash
+python3 pgtune.py workload --dsn "host=10.0.0.1 dbname=app user=pgtune" --top 20
+python3 pgtune.py workload --dsn "..." --sort mean --min-calls 100 --search-path app,public
+python3 pgtune.py workload --dsn "..." --format json --no-log > result.json
+```
+
+| 옵션 | 기본 | 내용 |
+|---|---|---|
+| `--top N` | 20 | 진단할 쿼리 수 |
+| `--sort` | total | `total` 총 실행시간 / `mean` 평균 / `calls` 호출 수 |
+| `--min-calls N` | 10 | 이 횟수 이상 호출된 쿼리만 |
+| `--db NAME` | 접속한 DB | 진단할 DB. pg_stat_statements 는 `--dsn` 의 DB 에서 읽음 (hypopg 는 진단할 DB 에 필요) |
+| `--search-path` | 서버 기본 | 스키마를 생략한 쿼리를 해석할 경로 |
+
+**`$1` 이 있는 쿼리** (pg_stat_statements 는 값을 `$1` 로 바꿔 저장합니다)
+
+| 대상 PG | 동작 |
+|---|---|
+| 16 이상 | `EXPLAIN (GENERIC_PLAN)` 으로 값 입력 없이 진단 |
+| 15 이하 | 건너뛰고 이유 표시. 실제 값을 넣어 `tune --sql "..."` 로 진단 |
+
+**인덱스를 묶는 방법**
+
+1. 쿼리마다 나온 후보를 모으고, 한쪽이 다른 쪽 컬럼을 포함하면 순서를 바꾼 후보도 추가합니다 (`(a, b)` + `(b)` → `(b, a)`).
+2. 기존 인덱스와 같거나 그 앞부분인 후보는 뺍니다 (partial / INVALID / 비기본 opclass 인덱스는 기존으로 치지 않음).
+3. 후보마다 그 테이블을 쓰는 **모든** 진단 쿼리를 hypopg 로 비교합니다. 점수 = Σ(총 실행시간 × cost 감소율).
+4. 1등을 고르고, 그것이 있다고 보고 나머지를 다시 계산합니다. 원래 cost 의 5% 이상 더 줄여 주는 쿼리가 없으면 추천하지 않습니다.
+   PG18 은 skip scan 이 있어 더 많은 쿼리가 한 인덱스로 묶입니다 (버전 분기 없이 cost 로 판단).
+
+**한계**
+
+- 일반 계획은 값을 모르므로 **값 쏠림이 반영되지 않습니다.** 예: 1% 뿐인 `status = 'A'` 도 평균 비율로 추정돼 진단에서 빠질 수 있음
+- 실제 실행시간이 아니라 cost 비교입니다. 적용 전에 실제 값으로 `tune --analyze` 확인을 권장합니다
+- PG18 부터 `IN (1,2,3)` 은 목록이 하나로 합쳐져 저장되어 cost 가 실제보다 낮게 나올 수 있습니다 (해당 쿼리에 표시)
+- 쓰기 비용과 인덱스 크기는 점수에 넣지 않습니다
+- UPDATE / DELETE 는 EXPLAIN 만 해도 그 테이블의 쓰기 권한이 필요합니다. 읽기 전용 계정이면 건너뛰고 이유를 표시합니다
+
+JSON 형식은 [docs/workload_json.md](docs/workload_json.md).
 
 ### 진단 규칙 (15종)
 
@@ -112,13 +158,13 @@ DSN 비밀번호는 마스킹, 디렉토리 0700 / 파일 0600.
 ```bash
 python3 -m unittest discover -s tests -v                       # 단위 테스트 (DB 불필요)
 PGTUNE_TEST_DSN="host=/tmp port=5432 user=postgres dbname=postgres" \
-  python3 -m unittest tests.test_integration -v                # 실제 PG (pgtune_it 스키마 생성 후 삭제)
+  python3 -m unittest discover -s tests -v                     # 실제 PG (테스트 서버에서만: pgtune_it 스키마, pgtune_wl DB 생성 후 삭제)
 ```
 
 통합 테스트는 이전 버전에서 재현됐던 사고를 그대로 시나리오로 갖고 있습니다:
 CTE DELETE 커밋, DML ANALYZE 롤백, 다중문 실행, 인덱스 DDL 인젝션,
 varchar 컬럼 후보 오인('text'), 대소문자 컬럼 누락, 표현식/partial 인덱스 중복 오탐, 완전 중복 미탐, 비밀번호 노출.
-GitHub Actions 에서 PostgreSQL 13 ~ 19 + hypopg 로 자동 실행됩니다.
+GitHub Actions 에서 PostgreSQL 13 ~ 19 + hypopg + pg_stat_statements 로 자동 실행됩니다.
 
 ---
 
@@ -138,14 +184,14 @@ GitHub Actions 에서 PostgreSQL 13 ~ 19 + hypopg 로 자동 실행됩니다.
 
 - 일반 B-tree 후보 4개는 두 도구 추천이 같음
 - pgtune 만: 표현식 인덱스(hypopg 검증), 규칙 진단(함수/LIKE/캐스트 등)과 쿼리 수정 권고, pg_hint_plan / SET 실험
-- pg_qualstats 만: **워크로드 전체**(실제 실행된 조건절 통계)를 보고 한 번에 추천, 쿼리를 하나씩 줄 필요 없음
+- pg_qualstats 만: **실제 실행된 조건절 값**의 통계를 봄 (pgtune `workload` 는 일반 계획이라 값 쏠림을 모름)
 - 둘 다 못 함: trigram GIN 검증 (hypopg 가 GIN 미지원)
 
 ### 기능 비교
 
 | | pgtune | Dexter | pg_qualstats (+ PoWA) | explain.dalibo (pev2) |
 |---|---|---|---|---|
-| 입력 | 쿼리 1건 (+ 플랜 파일) | 로그 / pg_stat_statements 워크로드 | 실행된 조건절 통계 | 플랜 1건 |
+| 입력 | 쿼리 1건 / 플랜 파일 / pg_stat_statements Top N | 로그 / pg_stat_statements 워크로드 | 실행된 조건절 통계 | 플랜 1건 |
 | 인덱스 검증 | hypopg (표현식 포함) | hypopg | hypopg (PoWA) | - |
 | 실행계획 대안 / 설정 실험 | pg_hint_plan, SET | - | - | - |
 | 진단 규칙 / 쿼리 수정 권고 | 15종 | - | - | 시각화 |
@@ -153,7 +199,7 @@ GitHub Actions 에서 PostgreSQL 13 ~ 19 + hypopg 로 자동 실행됩니다.
 | 폐쇄망 / 의존성 | 표준 라이브러리 + psql | Ruby gem | 서버 extension (preload 필요) + 웹 | 웹 |
 
 (Dexter 는 이 환경에서 rubygems 접근이 막혀 실측하지 못함)
-워크로드 단위(Top N 쿼리 일괄) 분석은 아직 없음 — pg_qualstats 대비 다음 개선 후보.
+위 실측은 쿼리를 하나씩 `tune` 한 결과이며, `workload` 로는 아직 비교하지 않았습니다.
 
 ---
 

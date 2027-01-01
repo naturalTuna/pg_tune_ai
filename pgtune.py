@@ -7,6 +7,7 @@ pgtune.py  —  규칙 기반 PostgreSQL 쿼리 튜닝 (AI 없음, 표준 라이
 
   tune         ★ 전체: 진단 → 테이블 통계 → 인덱스 후보(hypopg) → 실행계획 대안(pg_hint_plan)
                        → 설정 실험(work_mem / jit) → 우선순위 추천
+  workload     느린 쿼리 Top N 일괄 진단 (pg_stat_statements) → 여러 쿼리에 도움 되는 인덱스를 묶어서 추천
   analyze      진단만 (규칙 + 핫스팟 + 후보 목록)
   verify       인덱스 1개를 hypopg 로 검증
   hint         힌트 1개를 pg_hint_plan 으로 실험 (예: --hint "HashJoin(a b)")
@@ -17,6 +18,7 @@ pgtune.py  —  규칙 기반 PostgreSQL 쿼리 튜닝 (AI 없음, 표준 라이
     python3 pgtune.py tune --dsn "host=... dbname=app user=postgres" --sql "SELECT ..."
     python3 pgtune.py tune ... --analyze        # 실제 실행해서 실측 비교 (DML 은 ROLLBACK)
     python3 pgtune.py hint ... --hint "IndexScan(o)"
+    python3 pgtune.py workload --dsn "host=... dbname=app user=postgres" --top 20
 
   필요 extension (대상 DB):
     hypopg       인덱스 가상 검증   CREATE EXTENSION hypopg;
@@ -37,6 +39,7 @@ import stats_check
 import index_check
 import tunelog
 import pgexec
+import workload
 
 
 # ---------------------------------------------------------------------------
@@ -204,6 +207,22 @@ def cmd_index_check(a) -> int:
     return 0
 
 
+def cmd_workload(a) -> int:
+    r = workload.run(a.dsn, a.db, a.top, a.sort, a.min_calls, a.search_path)
+    report = workload.format_report(r)
+    print(json.dumps(r, ensure_ascii=False, indent=2) if a.format == "json" else report)
+    if not a.no_log:
+        tunelog.write("workload", f"{r['database']} {a.sort} {a.top}", report, dsn=a.dsn)
+    return 0
+
+
+def _positive(s: str) -> int:
+    n = int(s)
+    if n < 1:
+        raise argparse.ArgumentTypeError("1 이상이어야 함")
+    return n
+
+
 def build_parser():
     p = argparse.ArgumentParser(prog="pgtune", description="규칙 기반 PostgreSQL 쿼리 튜닝")
     p.add_argument("--statement-timeout", help="모든 쿼리 statement_timeout (기본 5min, 예: 30s)")
@@ -228,6 +247,17 @@ def build_parser():
     t.add_argument("--no-stats", action="store_true", help="테이블 통계 점검 생략")
     t.add_argument("--no-log", action="store_true")
     t.set_defaults(func=cmd_tune)
+
+    w = sub.add_parser("workload", help="느린 쿼리 Top N 일괄 진단 (pg_stat_statements)")
+    common(w, need_sql=False)
+    w.add_argument("--top", type=_positive, default=20, help="진단할 쿼리 수 (기본 20)")
+    w.add_argument("--sort", choices=list(workload.SORTS), default="total",
+                   help="정렬 기준: total 총 실행시간(기본) / mean 평균 실행시간 / calls 호출 수")
+    w.add_argument("--min-calls", type=_positive, default=10, help="이 횟수 이상 호출된 쿼리만 (기본 10)")
+    w.add_argument("--db", help="진단할 DB (기본: 접속한 DB). pg_stat_statements 는 접속한 DB 에서 읽음")
+    w.add_argument("--search-path", help="스키마를 생략한 쿼리를 해석할 search_path (예: app,public)")
+    w.add_argument("--no-log", action="store_true")
+    w.set_defaults(func=cmd_workload)
 
     an = sub.add_parser("analyze", help="진단만")
     an.add_argument("--dsn"); an.add_argument("--sql"); an.add_argument("--plan-file")

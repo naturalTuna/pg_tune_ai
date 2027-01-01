@@ -1,0 +1,171 @@
+# -*- coding: utf-8 -*-
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgtune
+"""workload 단위 테스트 (DB 불필요): 쿼리 텍스트 처리 / 기존 인덱스 비교 / 묶기."""
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import workload as w  # noqa: E402
+
+
+class TextTest(unittest.TestCase):
+    def test_has_params(self):
+        self.assertTrue(w.has_params("SELECT * FROM t WHERE a=$1"))
+        for s in ("SELECT 1", "SELECT '$1'", "SELECT a$1 FROM t", "SELECT 1 -- $1", "SELECT $$x$$"):
+            self.assertFalse(w.has_params(s), s)
+
+    def test_fix_typed_params(self):
+        for src, want in (
+            ("d >= date $1", "d >= CAST($1 AS date)"),
+            ("t < timestamp with time zone $2", "t < CAST($2 AS timestamp with time zone)"),
+            ("t < timestamp(3) $2", "t < CAST($2 AS timestamp(3))"),
+            ("now() - interval $1", "now() - CAST($1 AS interval)"),
+            ("now() - interval $1 day", "now() - CAST($1 AS interval day)"),
+            ("extract($1 FROM created_at)", "pg_catalog.extract($1, created_at)"),
+        ):
+            self.assertEqual(w.fix_typed_params(src), want)
+
+    def test_fix_leaves_others(self):
+        for s in ("a = $1", "$1::date", "o.date = $1", "x AND $1", "'date $1' = a", "LIMIT $1", "a IN ($1)",
+                  '"date" = $1', "update_date $1"):
+            self.assertEqual(w.fix_typed_params(s), s)
+
+    def test_notes(self):
+        self.assertEqual(w.query_notes("SELECT 1 FROM t WHERE a IN ($1 /*, ... */) AND b LIKE $2 LIMIT $3", False),
+                         ["in_list_squashed", "limit_param", "like_param"])
+
+    def test_system_query(self):
+        for s in ("SELECT $1", "SELECT set_config($1, $2, $3)", "SELECT * FROM pg_stat_activity", "SELECT version()"):
+            self.assertTrue(w.is_system_query(s), s)
+        for s in ("SELECT app.slow_report($1)", "SELECT a FROM t", "UPDATE t SET a = $1", "SELECT * FROM pg_orders"):
+            self.assertFalse(w.is_system_query(s), s)
+
+    def test_db_dsn(self):
+        self.assertEqual(w.db_dsn("host=h dbname=a", "b'c"), "host=h dbname=a dbname='b\\'c'")
+        self.assertEqual(w.db_dsn("postgresql://u@h:5432/a?sslmode=require", "x y"),
+                         "postgresql://u@h:5432/x%20y?sslmode=require")
+        self.assertEqual(w.db_dsn("app", "b"), "dbname='b'")
+
+
+def ix(keys, options=None, **kw):
+    return dict({"name": "public.ix", "valid": True, "am": "btree", "plain": True, "constraint": False,
+                 "include": 0, "keys": keys, "options": options or [0] * len(keys)}, **kw)
+
+
+class ExistingIndexTest(unittest.TestCase):
+    def test_covered(self):
+        self.assertTrue(w.covered_by(["a"], [ix(["a", "b"])]))
+        self.assertTrue(w.covered_by(["a", "b"], [ix(["a", "b"])]))
+        self.assertTrue(w.covered_by(["Region"], [ix(['"Region"'])]))
+        self.assertTrue(w.covered_by(["(date(created_at))"], [ix(["date(created_at)"])]))
+        self.assertTrue(w.covered_by(["a", "b DESC"], [ix(["a", "b"], [3, 0])]))       # 거꾸로 읽으면 같음
+
+    def test_not_covered(self):
+        self.assertIsNone(w.covered_by(["a", "b"], [ix(["a"])]))
+        self.assertIsNone(w.covered_by(["b"], [ix(["a", "b"])]))
+        self.assertIsNone(w.covered_by(["a", "b DESC"], [ix(["a", "b"])]))
+        for kw in ({"valid": False}, {"am": "hash"}, {"plain": False}):                # INVALID / hash / partial
+            self.assertIsNone(w.covered_by(["a"], [ix(["a"], **kw)]))
+
+    def test_replaceable(self):
+        self.assertEqual(w.replaceable(["a", "b"], [ix(["a"])]), ["public.ix"])
+        self.assertEqual(w.replaceable(["a", "b"], [ix(["a"], constraint=True)]), [])  # PK / UNIQUE
+        self.assertEqual(w.replaceable(["a"], [ix(["a"])]), [])
+
+    def test_invalid(self):
+        self.assertEqual(w.invalid_same(["a"], [ix(["a"], valid=False)]), ["public.ix"])
+
+
+def q(i, ms, *cands):
+    return {"queryid": i, "total_ms": ms, "cands": [{"rel": "public.t", "cols": list(c)} for c in cands]}
+
+
+class IndexFilterTest(unittest.TestCase):
+    def cols(self, **node):
+        base = {"Node Type": "Bitmap Heap Scan", "Relation Name": "t", "Schema": "public"}
+        return [c.columns for c in w.index_filter_candidates(dict(base, **node))]
+
+    def test_equality_then_one_range(self):
+        self.assertEqual(self.cols(**{"Recheck Cond": "(t.a = $1)", "Filter": "((t.r > $2) AND (t.s < $3) AND (t.b = $4))"}),
+                         [["a", "b", "r"]])
+
+    def test_join_key(self):
+        self.assertEqual(self.cols(**{"Node Type": "Index Scan", "Index Cond": "(t.a = o.id)", "Filter": "(t.b = $1)"}),
+                         [["a", "b"]])
+
+    def test_none(self):
+        self.assertEqual(self.cols(**{"Recheck Cond": "(t.a = $1)"}), [])
+        self.assertEqual(self.cols(**{"Recheck Cond": "(t.a = $1)", "Filter": "(t.b <> $2)"}), [])
+
+    def test_sort_for_limit_keeps_equality(self):
+        import analyzer
+        plan = {"Node Type": "Limit", "Plans": [{"Node Type": "Sort", "Sort Key": ["t.c DESC"], "Plans": [
+            {"Node Type": "Bitmap Heap Scan", "Relation Name": "t", "Schema": "public", "Alias": "t",
+             "Plan Rows": 5000, "Recheck Cond": "(t.a = $1)"}]}]}
+        f = analyzer.rule_sort_for_limit(plan, None, {})
+        self.assertEqual(analyzer.derive_index_candidates([f])[0].ddl, "CREATE INDEX ON t (a, c DESC)")
+
+
+class MergeTest(unittest.TestCase):
+    def test_pool_adds_reordered_variant(self):
+        pool = w.pool_candidates([q("1", 10, ["a", "b"]), q("2", 5, ["b"])])
+        self.assertEqual({c["ddl"]: (c["derived"], c["weight"]) for c in pool}, {
+            "CREATE INDEX ON public.t (a, b)": (False, 10), "CREATE INDEX ON public.t (b)": (False, 5),
+            "CREATE INDEX ON public.t (b, a)": (True, 15)})
+
+    def test_static_merge_without_hypopg(self):
+        out = w.merge_static(w.pool_candidates([q("1", 10, ["a", "b"], ["a"]), q("2", 5, ["a"]), q("3", 99, ["c"])]))
+        self.assertEqual([(c["ddl"], c["weight"]) for c in out],
+                         [("CREATE INDEX ON public.t (c)", 99), ("CREATE INDEX ON public.t (a, b)", 15)])
+
+    # --- 가짜 플래너: 쿼리마다 {인덱스 컬럼: cost} 중 최소 ---
+    def choose(self, table, weight, cols):
+        base = {i: 100.0 for i in table}
+        cands = [{"rel": "public.t", "table": "public.t", "related": {"public.t"}, "cols": c, "ddl": w.make_ddl("public.t", c)}
+                 for c in cols]
+
+        def cost(i, cs):
+            return min([100.0] + [table[i].get(",".join(c["cols"]), 100.0) for c in cs])
+
+        def evaluate(chosen, c):
+            costs = {i: cost(i, chosen + [c]) for i in table}
+            return costs, {i: costs[i] < cost(i, chosen) for i in table}
+
+        ch = w.select_indexes(cands, base, weight, evaluate)
+        keep = w.prune(ch, base, lambda cs: {i: cost(i, cs) for i in table})
+        return [",".join(p["cand"]["cols"]) for p in ch], [",".join(c["cols"]) for c in keep], ch
+
+    def test_one_index_for_two_queries(self):
+        ch, keep, res = self.choose({"1": {"a": 2, "a,b": 2}, "2": {"a,b": 3, "a": 40}}, {"1": 1000, "2": 500},
+                                    [["a"], ["a", "b"]])
+        self.assertEqual((ch, keep), (["a,b"], ["a,b"]))
+        self.assertAlmostEqual(res[0]["saved"], 1000 * 0.98 + 500 * 0.97)
+
+    def test_small_extra_gain_dropped(self):
+        # (r,a) 로 이미 18 까지 줄었고 전용 (a) 는 15 → 추가 효과 3% → 안 만듦 (PG18 skip scan 상황)
+        ch, _, _ = self.choose({"1": {"r,a": 1}, "2": {"r,a": 18, "a": 15}}, {"1": 1000, "2": 10}, [["r", "a"], ["a"]])
+        self.assertEqual(ch, ["r,a"])
+
+    def test_priority_uses_total_time(self):
+        ch, _, _ = self.choose({"1": {"a": 1}, "2": {"b": 50}}, {"1": 10, "2": 1000}, [["a"], ["b"]])
+        self.assertEqual(ch, ["b", "a"])
+
+    def test_tie_prefers_fewer_columns(self):
+        ch, _, _ = self.choose({"1": {"a": 2, "a,b": 2}}, {"1": 1}, [["a", "b"], ["a"]])
+        self.assertEqual(ch, ["a"])
+
+    def test_prune_superseded(self):
+        # (a) 를 먼저 골랐지만 나중에 고른 (a,b) 가 쿼리 1도 처리 → (a) 제거
+        ch, keep, _ = self.choose({"1": {"a": 2, "a,b": 5}, "2": {"a,b": 3}}, {"1": 1000, "2": 1},
+                                  [["a"], ["a", "b"]])
+        self.assertEqual((ch, keep), (["a", "a,b"], ["a,b"]))
+
+    def test_unusable_candidate_ignored(self):
+        self.assertEqual(w.select_indexes([{"table": "t", "related": {"t"}, "cols": ["a"], "ddl": "x"}],
+                                          {"1": 1.0}, {"1": 1}, lambda ch, c: None), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
