@@ -29,7 +29,9 @@ jobs:
           sudo apt-get install -yq postgresql-common
           sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
           sudo apt-get install -yq "postgresql-$PG" "postgresql-$PG-hypopg" postgresql-client-18
-          sudo pg_createcluster "$PG" ci -p 5518 --start
+          sudo pg_createcluster "$PG" ci -p 5518
+          sudo pg_conftool "$PG" ci set shared_preload_libraries pg_stat_statements   # workload 테스트용
+          sudo pg_ctlcluster "$PG" ci start
           sudo -u postgres psql -p 5518 -c "ALTER USER postgres PASSWORD 'ci-only'"
       - name: 단위 + 통합 테스트
         run: |

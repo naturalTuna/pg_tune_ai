@@ -458,10 +458,12 @@ def rule_sort_for_limit(node, parent, ctx):
         rows_in = int(child.get("Plan Rows", 0)) * max(1 + int(sort.get("Workers Planned", 0) or 0), 1)
     if rows_in < 1000:
         return None
+    # 이미 인덱스로 찾는 중이면(Bitmap Heap Scan) = 조건이 Filter 가 아니라 Recheck Cond 에 있음
+    cond = " AND ".join(c for c in (child.get("Recheck Cond"), child.get("Filter")) if c)
     return Finding(
         "sort_for_limit", "medium", sort["Node Type"], qual_rel(child),
         f"LIMIT 을 위해 {rows_in:,}행을 정렬 (정렬 키: {', '.join(keys)})",
-        {"sort_key": keys, "filter": child.get("Filter"), "rows_sorted": rows_in, "alias": alias},
+        {"sort_key": keys, "filter": cond or None, "rows_sorted": rows_in, "alias": alias},
         "= 조건 컬럼 + 정렬 컬럼 순서의 인덱스면 정렬 없이 앞에서 N건만 읽음 → hypopg 검증.")
 
 
@@ -595,7 +597,10 @@ def _common_prefix_parent(names: list) -> str:
     return pref.rstrip("_") or names[0]
 
 
-def collapse_partitions(findings: list, dsn: Optional[str]) -> list:
+def collapse_partitions(findings: list, dsn: Optional[str], generic: bool = False) -> list:
+    """같은 조건으로 읽은 파티션들을 부모 1건으로 묶는다.
+    generic($1 을 그대로 둔 계획)이면 어느 파티션인지 계획 시점에 알 수 없어 전부 나오는 게 정상이므로
+    프루닝 실패라고 단정하지 않는다."""
     seq = [f for f in findings if f.rule == "seq_scan_inefficient" and f.relation]
     others = [f for f in findings if not (f.rule == "seq_scan_inefficient" and f.relation)]
     groups: dict = {}
@@ -612,11 +617,13 @@ def collapse_partitions(findings: list, dsn: Optional[str]) -> list:
         removed = sum(g.evidence.get("removed", 0) for g in grp)
         merged.append(Finding(
             "seq_scan_inefficient", "medium", "Seq Scan", parent,
-            f"{len(grp)}개 파티션에서 총 {scanned:,}행 스캔 후 {removed:,}행 버림 (파티션 프루닝 실패)",
+            f"{len(grp)}개 파티션에서 총 {scanned:,}행 스캔 후 {removed:,}행 버림 "
+            + ("(값이 $n 이라 모든 파티션이 표시됨. 실행할 때는 일부만 읽을 수 있음)" if generic
+               else "(파티션 프루닝 실패)"),
             {"scanned": scanned, "removed": removed, "partitions": len(grp), "parent": parent,
              "filter": grp[0].evidence.get("filter"), "alias": grp[0].evidence.get("alias")},
             f"부모 테이블에 인덱스 1개(CREATE INDEX ON {parent} (...)) 면 자식에 자동 전파. "
-            f"또는 WHERE 에 파티션 키 조건 추가."))
+            + ("WHERE 에 파티션 키 조건이 있는지도 확인." if generic else "또는 WHERE 에 파티션 키 조건 추가.")))
     return others + merged
 
 
@@ -779,7 +786,7 @@ def validate_candidates(cands: list, columns: dict) -> list:
     return out
 
 
-def analyze_plan(root: dict, dsn: Optional[str] = None) -> dict:
+def analyze_plan(root: dict, dsn: Optional[str] = None, generic: bool = False) -> dict:
     plan = root["Plan"]
     rels = sorted({qual_rel(n) for n in walk(plan) if qual_rel(n)})
     columns = catalog_columns(dsn, rels)
@@ -797,7 +804,7 @@ def analyze_plan(root: dict, dsn: Optional[str] = None) -> dict:
                 "exclusive_ms": round(exclusive_time(node), 2), "total_ms": round(total_time(node), 2),
                 "rows": int(node.get("Actual Rows", 0) * node.get("Actual Loops", 1))})
     findings = dedupe_findings(findings)
-    findings = collapse_partitions(findings, dsn)
+    findings = collapse_partitions(findings, dsn, generic)
     findings.sort(key=lambda f: SEVERITY_ORDER.get(f.severity, 9))
     hotspots.sort(key=lambda h: h["exclusive_ms"], reverse=True)
     return {
