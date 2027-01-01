@@ -1,11 +1,11 @@
 # JSON 출력 형식 (schema_version 1)
 
-모든 명령은 `--format json` 을 지원하고, 결과는 항상 객체 하나입니다. (`snapshot`, `report`, `rules` 는 이 형식을 쓰지 않음)
+모든 명령은 `--format json` 을 지원하고, 결과는 항상 객체 하나입니다. (`snapshot`, `capture`, `script`, `report`, `rules` 는 이 형식을 쓰지 않음)
 
 | 공통 필드 | 내용 |
 |---|---|
 | `schema_version` | 이 형식의 버전. 필드 추가는 올리지 않음 |
-| `command` | `tune`, `workload`, `compare`, `analyze`, `verify`, `hint`, `stats`, `index-check`, `plan-log`, `effect`, `health` |
+| `command` | `tune`, `workload`, `compare`, `analyze`, `verify`, `hint`, `stats`, `index-check`, `plan-log`, `effect`, `health`, `rewrite`, `trend` |
 | `generated_at` | 생성 시각 (ISO 8601, UTC) |
 | `rules` | 규칙 파일을 썼으면 `{version, sha256, file}`, 아니면 null |
 
@@ -128,3 +128,29 @@
 | `schema` | `fk_without_index`, `sequence_exhaustion`, `no_primary_key` |
 | `config` | `unsafe_setting`, `pending_restart`, `memory_setting`, `checkpoint`, `work_mem`, `work_mem_query`, `no_pg_stat_statements`, `random_page_cost`, `idle_timeout` |
 | `activity` | `checksum_failure`, `cache_hit`, `deadlocks`, `replication_slot`, `connections`, `lock_wait`, `heavy_seq_scan` |
+
+## rewrite
+
+| 필드 | 내용 |
+|---|---|
+| `database` / `server_version` | 대상 |
+| `summary` | `queries` 확인한 쿼리, `with_suggestions` 제안이 있는 쿼리 |
+| `queries` | `{queryid, rank, query, calls, total_ms, suggestions}`. `--sql` 이면 queryid 와 통계는 null |
+
+`suggestions[]` : `check` 종류, `message`, `suggestion`, `rewritten` 고친 쿼리 (결과가 같은 경우만, 아니면 null), `cost_before` / `cost_after`
+
+`check`: `date_cast`, `any_array_column`, `not_in_subquery`, `count_exists`, `offset_paging`, `order_by_random`, `union_dedup`, `function_on_join`, `to_char_filter`, `distinct_on_join`
+
+## trend
+
+| 필드 | 내용 |
+|---|---|
+| `database` / `server_version` | 대상 |
+| `before` / `after` | 이전 구간 / 최근 구간 `{from, to, total_ms}` |
+| `stats_reset_between` | 그 사이 통계가 초기화되거나 밀려난 쿼리가 있는지 |
+| `queries` | 달라진 쿼리 (최대 50개, `extra_ms` 큰 순) |
+| `growth` | 1MB 이상 커진 테이블 (최대 20개) `{table, bytes, grown_bytes, bytes_per_day, new}`. 인덱스와 TOAST 포함 |
+| `total_bytes` / `bytes_per_day` | DB 전체 크기 / 하루 증가량. 기간이 반나절보다 짧으면 null |
+
+`queries[]` : `queryid`, `query`, `kinds` (`slower` 평균 1.5배 초과, `new` 새로 나타남, `more_calls` 시간당 호출 3배 초과), `calls_before` / `calls_after`,
+`mean_ms_before` / `mean_ms_after`, `blocks_before` / `blocks_after` (호출당), `total_ms_after`, `extra_ms` 이전과 같은 속도였다면 걸렸을 시간과의 차이

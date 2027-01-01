@@ -54,6 +54,9 @@ pip3 install .                    # 또는 설치 → pgtune 명령
 | `verify` | 인덱스 1개를 hypopg 로 검증 |
 | `hint` | 힌트 1개를 pg_hint_plan 으로 실험 (`--hint "HashJoin(o c)"`) |
 | `stats` | 쿼리에 쓰인 테이블 통계 / vacuum 상태 |
+| `rewrite` | 쿼리 모양의 문제를 찾고, 고친 쿼리의 cost 비교 ([아래](#쿼리-고치기-rewrite)) |
+| `script` | 추천을 적용용 / 되돌리기용 SQL 파일로 ([아래](#적용-스크립트-script)) |
+| `capture` / `trend` | 통계를 주기적으로 저장하고 기간별로 비교 ([아래](#기간별-비교-capture--trend)) |
 | `rules` | 판단 기준과 규칙 보기 / 규칙 파일 확인 ([아래](#규칙-파일)) |
 | `health` | DB 전체 상태 점검: VACUUM, 외래키, 시퀀스, 설정, 복제 슬롯 ([아래](#db-상태-점검-health)) |
 | `index-check` | DB 전체 인덱스 점검 (미사용 / 중복 / INVALID / 큰 인덱스, `--exact-bloat` 실측) |
@@ -250,6 +253,45 @@ auto_explain.log_timing = off         # 그 부담을 줄임
 - stderr / csvlog / jsonlog 를 자동으로 구분하고 `.gz` 도 읽습니다. syslog 로 보낸 로그는 지원하지 않습니다
 - 로그에는 실제 값이 있지만 출력에서는 `?` 로 가립니다
 - PL/pgSQL 함수 안의 쿼리는 변수 이름이 그대로 남아 `--dsn` 검증을 못 할 수 있습니다 (로그 진단은 됨)
+
+### 쿼리 고치기 (`rewrite`)
+
+```bash
+python3 pgtune.py rewrite --dsn "..."                       # pg_stat_statements 상위 50개
+python3 pgtune.py rewrite --dsn "..." --sql "SELECT ..."    # 하나만
+```
+
+| 찾는 것 | 고친 쿼리 |
+|---|---|
+| `date(col) = X`, `col::date = X` | 만들어 줌 (`col >= X AND col < X + 1`) |
+| `X = ANY(배열 컬럼)` | 만들어 줌 (`배열 컬럼 @> ARRAY[X]`, GIN 인덱스 사용 가능) |
+| `NOT IN (서브쿼리)`, `count(*) > 0`, `OFFSET`, `ORDER BY random()`, `UNION`, 조인의 함수, `to_char` 비교, 조인 + `DISTINCT` | 방법만 설명 (결과가 달라질 수 있음) |
+
+고친 쿼리는 컬럼 타입을 확인하고 cost 까지 비교합니다. SQL 을 완전히 해석하는 것이 아니라 모양으로 찾으므로 놓치는 것이 있을 수 있습니다.
+
+### 적용 스크립트 (`script`)
+
+```bash
+python3 pgtune.py workload --dsn "..." --format json --no-log > before.json
+python3 pgtune.py script --in before.json --out apply.sql --index 1 --index 2
+#  → apply.sql, apply_rollback.sql
+```
+
+pgtune 은 파일만 만들고 실행하지 않습니다. 인덱스 이름이 `_ptidx` 로 끝나도록 정해져 있어 되돌리기 파일이 정확히 그 인덱스만 지웁니다.
+`--with-cleanup` 을 주면 기존 인덱스 삭제도 **주석으로** 넣습니다. 적용한 뒤에는 같은 `before.json` 으로 `effect` 를 실행하면 됩니다.
+
+### 기간별 비교 (`capture` / `trend`)
+
+```bash
+# cron: 매일 새벽 한 번
+0 6 * * * python3 /opt/pgtune/pgtune.py capture --dsn "..." --dir /var/lib/pgtune/captures
+# 최근 3개 파일로 [이전 구간] 과 [최근 구간] 비교
+python3 pgtune.py trend --dir /var/lib/pgtune/captures
+```
+
+- "어제부터 느려졌다" 는 말을 들었을 때 어떤 쿼리가 달라졌는지, 읽는 양이 늘었는지 시간만 늘었는지 보여줍니다
+- 구간마다 1초 이상 쓴 쿼리만 봅니다. 통계가 초기화된 구간은 그렇다고 알립니다
+- 파일에는 쿼리 원문이 들어 있습니다 (권한 600). 오래된 파일은 자동으로 지우지 않습니다
 
 ### DB 상태 점검 (`health`)
 

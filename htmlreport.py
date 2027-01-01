@@ -20,13 +20,14 @@ from html import escape
 import effect
 import health
 import index_check
+import trend
 import upgrade
 import workload
 
-ORDER = ("effect", "workload", "plan-log", "compare", "index-check", "health")
+ORDER = ("effect", "trend", "workload", "rewrite", "plan-log", "compare", "index-check", "health")
 NAME = {"effect": "적용 전후 실제 시간", "workload": "느린 쿼리와 추천 인덱스", "plan-log": "느린 실행 로그 진단",
         "compare": "업그레이드 전후 계획 비교", "index-check": "인덱스 상태 점검",
-        "health": "DB 상태 점검"}
+        "health": "DB 상태 점검", "trend": "기간별 변화", "rewrite": "쿼리 고치기 제안"}
 SEV = {"high": ("심각", "bad"), "medium": ("주의", "warn"), "low": ("참고", "mute"), "info": ("정보", "mute")}
 
 CSS = """
@@ -285,7 +286,41 @@ def sec_health(r: dict) -> H:
     return join(*L)
 
 
-SECTION = {"workload": sec_workload, "plan-log": sec_planlog, "effect": sec_effect, "compare": sec_compare, "index-check": sec_index, "health": sec_health}
+def sec_trend(r: dict) -> H:
+    lt, a, b = workload.local_time, r["before"], r["after"]
+    L = [tag("p", f"{r['database']} (PostgreSQL {r['server_version']}), 이전 {lt(a['from'])} ~ {lt(a['to'])}, 최근 {lt(b['from'])} ~ {lt(b['to'])}", "meta"),
+         facts([("느려진 쿼리", f"{sum('slower' in q['kinds'] for q in r['queries'])}개"), ("새 쿼리", f"{sum('new' in q['kinds'] for q in r['queries'])}개"),
+                ("호출 급증", f"{sum('more_calls' in q['kinds'] for q in r['queries'])}개")])]
+    if r["queries"]:
+        L.append(table(["구분", "쿼리", "#평균 시간", "#호출", "#늘어난 시간"], [
+            [", ".join(trend.KINDS[k] for k in q["kinds"]), code(q["query"], 160),
+             (f"{dur(q['mean_ms_before'])} → " if q["mean_ms_before"] is not None else "") + dur(q["mean_ms_after"]),
+             f"{q['calls_before']:,} → {q['calls_after']:,}", ("-" if q["extra_ms"] < 0 else "") + dur(abs(q["extra_ms"]))] for q in r["queries"]]))
+    else:
+        L.append(tag("p", "눈에 띄게 달라진 쿼리가 없습니다."))
+    if r["growth"]:
+        L.append(tag("h3", "커진 테이블"))
+        L.append(table(["테이블", "#크기", "#늘어난 크기", "#하루 평균"], [
+            [g["table"], size(g["bytes"]), size(g["grown_bytes"]), size(g["bytes_per_day"]) if g["bytes_per_day"] is not None else "-"] for g in r["growth"]]))
+    return join(*L)
+
+
+def sec_rewrite(r: dict) -> H:
+    L = [tag("p", f"{r['database']} (PostgreSQL {r['server_version']}), 쿼리 {r['summary']['queries']}개 확인", "meta")]
+    for q in r["queries"]:
+        items = []
+        for s in q["suggestions"]:
+            new = (f"<br>{code(s['rewritten'], 1000)}<br>{tag('span', 'cost %s → %s' % (format(s['cost_before'], ',.0f'), format(s['cost_after'], ',.0f')), 'mute')}"
+                   if s["rewritten"] else "")
+            items.append(H(f"<li>{e(s['message'])}<br>{tag('span', '조치: ' + s['suggestion'], 'mute')}{new}</li>"))
+        L.append(H('<div class="q">' + join(tag("p", code(q["query"], 1000)), H("<ul>" + "".join(items) + "</ul>")) + "</div>"))
+    if not r["queries"]:
+        L.append(tag("p", "고칠 만한 쿼리를 찾지 못했습니다."))
+    return join(*L)
+
+
+SECTION = {"workload": sec_workload, "plan-log": sec_planlog, "effect": sec_effect, "compare": sec_compare, "index-check": sec_index, "health": sec_health,
+           "trend": sec_trend, "rewrite": sec_rewrite}
 
 
 def load(path: str) -> dict:

@@ -12,6 +12,10 @@ pgtune.py  —  규칙 기반 PostgreSQL 쿼리 튜닝 (AI 없음, 표준 라이
   compare      저장한 계획과 신버전의 계획 비교 → 바뀐 쿼리만 표시
   plan-log     auto_explain 로그의 실제 계획 진단 (DB 접속 없이도 됨)
   effect       추천을 적용하기 전과 후의 실제 실행시간 비교
+  rewrite      쿼리 모양의 문제를 찾고, 고친 쿼리의 cost 비교
+  script       추천을 적용용 / 되돌리기용 SQL 파일로 (실행하지 않음)
+  capture      지금의 통계를 파일로 저장 (cron 용)
+  trend        저장한 파일들로 느려진 쿼리 / 새 쿼리 / 커진 테이블 비교
   report       위 명령들의 JSON 을 모아 HTML 리포트 파일 하나로 만들기
   analyze      진단만 (규칙 + 핫스팟 + 후보 목록)
   verify       인덱스 1개를 hypopg 로 검증
@@ -43,6 +47,7 @@ from datetime import datetime, timezone
 
 import advice
 import analyzer
+import applyscript
 import effect
 import extstats
 import health
@@ -54,12 +59,14 @@ import index_check
 import tunelog
 import pgexec
 import planlog
+import rewrite
 import rules
+import trend
 import upgrade
 import workload
 
 
-VERSION = "1.4.0"          # setup.py, manifest.json 과 같아야 함 (테스트로 확인)
+VERSION = "1.5.0"          # setup.py, manifest.json 과 같아야 함 (테스트로 확인)
 SCHEMA_VERSION = 1         # tune / analyze / verify / hint / stats / index-check 의 JSON. docs/json.md
 
 
@@ -353,6 +360,36 @@ def cmd_effect(a) -> int:
     return 0
 
 
+def cmd_rewrite(a) -> int:
+    r = rewrite.run(a.dsn, a.sql, a.db, a.top, a.sort, a.min_calls, a.search_path)
+    if a.format == "json":
+        _print_json("rewrite", r)
+    else:
+        print(rewrite.format_report(r))
+    return 0
+
+
+def cmd_script(a) -> int:
+    for f in applyscript.write(a.input, a.out, a.index, a.with_cleanup, a.force):
+        print(f"저장: {f}")
+    return 0
+
+
+def cmd_capture(a) -> int:
+    d = trend.capture(a.dsn, a.db)
+    print(f"저장: {trend.save(d, a.dir)} (쿼리 {len(d['queries'])}개, 테이블 {len(d['tables'])}개)")
+    return 0
+
+
+def cmd_trend(a) -> int:
+    r = trend.compare(*([trend.load(p) for p in a.file] if a.file else trend.pick(a.dir, a.db)))
+    if a.format == "json":
+        _print_json("trend", r)
+    else:
+        print(trend.format_report(r))
+    return 0
+
+
 def cmd_rules(a) -> int:
     if a.dump:
         print(json.dumps(rules.dump(), ensure_ascii=False, indent=2))
@@ -484,12 +521,44 @@ def build_parser():
 
     rp = sub.add_parser("report", help="JSON 결과를 HTML 리포트 파일 하나로")
     rp.add_argument("--in", dest="input", required=True, action="append",
-                    help="workload / compare / effect / plan-log / index-check / health 의 JSON 파일. 여러 번 지정 가능")
+                    help="workload / compare / effect / plan-log / index-check / health / trend / rewrite 의 JSON 파일. 여러 번 지정 가능")
     rp.add_argument("--out", required=True, help="만들 HTML 파일 (권한 600)")
     rp.add_argument("--title", default="PostgreSQL 성능 점검 리포트")
     rp.add_argument("--author", default="", help="작성자 (표지에 표시)")
     rp.add_argument("--force", action="store_true", help="이미 있는 파일을 덮어씀")
     rp.set_defaults(func=cmd_report)
+
+    rw = sub.add_parser("rewrite", help="쿼리 모양의 문제를 찾고 고친 쿼리의 cost 비교")
+    common(rw, need_sql=False)
+    rw.add_argument("--sql", help="이 쿼리 하나만. 생략하면 pg_stat_statements 상위 쿼리")
+    rw.add_argument("--top", type=_positive, default=50, help="확인할 쿼리 수 (기본 50)")
+    rw.add_argument("--sort", choices=list(workload.SORTS), default="total")
+    rw.add_argument("--min-calls", type=_positive, default=10)
+    rw.add_argument("--db", help="대상 DB (기본: 접속한 DB)")
+    rw.add_argument("--search-path", help="스키마를 생략한 쿼리를 해석할 search_path")
+    rw.set_defaults(func=cmd_rewrite)
+
+    sc = sub.add_parser("script", help="추천을 적용용 / 되돌리기용 SQL 파일로")
+    sc.add_argument("--in", dest="input", required=True, help="workload --format json 으로 저장한 파일")
+    sc.add_argument("--out", required=True, help="만들 파일 (예: apply.sql → apply.sql, apply_rollback.sql)")
+    sc.add_argument("--index", type=_positive, action="append", help="이 번호의 추천만 (여러 번 지정 가능)")
+    sc.add_argument("--with-cleanup", action="store_true", help="기존 인덱스 삭제도 주석으로 넣음")
+    sc.add_argument("--force", action="store_true", help="이미 있는 파일을 덮어씀")
+    sc.set_defaults(func=cmd_script)
+
+    ca = sub.add_parser("capture", help="지금의 통계를 파일로 저장 (trend 용)")
+    ca.add_argument("--dsn", required=True)
+    ca.add_argument("--dir", required=True, help="저장할 디렉토리 (파일 권한 600)")
+    ca.add_argument("--db", help="대상 DB (기본: 접속한 DB)")
+    ca.set_defaults(func=cmd_capture)
+
+    tr = sub.add_parser("trend", help="capture 파일들로 기간 비교")
+    g = tr.add_mutually_exclusive_group(required=True)
+    g.add_argument("--dir", help="capture 로 저장한 디렉토리 (최근 3개 사용)")
+    g.add_argument("--file", nargs=3, metavar=("A", "B", "C"), help="비교할 파일 3개. A~B 구간과 B~C 구간을 비교")
+    tr.add_argument("--db", help="디렉토리에 여러 DB 가 섞여 있을 때")
+    tr.add_argument("--format", choices=["text", "json"], default="text")
+    tr.set_defaults(func=cmd_trend)
 
     ru = sub.add_parser("rules", help="기준값과 규칙 보기 / 규칙 파일 확인")
     ru.add_argument("--dump", action="store_true", help="지금 쓰는 값을 규칙 파일 형식으로 출력")

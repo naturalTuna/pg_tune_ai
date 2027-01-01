@@ -34,6 +34,10 @@ OPTIONS = {
     "effect": "--before --dsn --min-calls --format --no-log",
     "health": "--dsn --format --ram --only --no-log",
     "rules": "--dump --check",
+    "rewrite": "--dsn --sql --top --sort --min-calls --db --search-path --format",
+    "script": "--in --out --index --with-cleanup --force",
+    "capture": "--dsn --dir --db",
+    "trend": "--dir --file --db --format",
     "report": "--in --out --title --author --force",
 }
 FIELDS = {

@@ -223,7 +223,7 @@ class FieldIntegrationTest(unittest.TestCase):
         self.assertEqual(oct(os.stat(out).st_mode & 0o777), "0o600")
         with open(out, encoding="utf-8") as f:
             html = f.read()
-        for name in htmlreport.NAME.values():
+        for name in [v for k, v in htmlreport.NAME.items() if k not in ("trend", "rewrite")]:
             self.assertTrue(name in html, name)
 
     def test_plan_log_verified(self):
