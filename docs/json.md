@@ -1,11 +1,11 @@
 # JSON 출력 형식 (schema_version 1)
 
-모든 명령은 `--format json` 을 지원하고, 결과는 항상 객체 하나입니다. (`snapshot` 은 파일을 만들 뿐 JSON 출력이 없음)
+모든 명령은 `--format json` 을 지원하고, 결과는 항상 객체 하나입니다. (`snapshot`, `report` 는 파일을 만들 뿐 JSON 출력이 없음)
 
 | 공통 필드 | 내용 |
 |---|---|
 | `schema_version` | 이 형식의 버전. 필드 추가는 올리지 않음 |
-| `command` | `tune`, `workload`, `compare`, `analyze`, `verify`, `hint`, `stats`, `index-check` |
+| `command` | `tune`, `workload`, `compare`, `analyze`, `verify`, `hint`, `stats`, `index-check`, `plan-log`, `effect` |
 | `generated_at` | 생성 시각 (ISO 8601, UTC) |
 
 `workload` 는 [workload_json.md](workload_json.md), `compare` 는 [compare_json.md](compare_json.md). 나머지는 아래입니다.
@@ -60,6 +60,43 @@
 | `live` / `dead` / `mod_since_analyze` / `reltuples` | 행 수 / 죽은 행 / 마지막 ANALYZE 뒤 바뀐 행 / 플래너가 아는 행 수 |
 | `last_analyze` / `last_vacuum` | 시각. 없으면 `"없음"` |
 | `issues` / `actions` | 문제 / 조치 SQL |
+
+## effect
+
+| 필드 | 내용 |
+|---|---|
+| `database` / `server_version` / `stats_since` | 대상과 pg_stat_statements 집계 시작 (PG13 은 null) |
+| `before_at` | 기준 `workload` JSON 을 만든 시각 |
+| `stats_reset_between` | 그 사이 통계가 초기화됐는지. true 면 초기화 뒤의 실행만 비교 |
+| `options` | `min_calls` |
+| `summary` | `slower`, `faster`, `same`, `no_data` 쿼리 수, `indexes_applied` / `indexes_recommended`, `saved_ms` 적용 뒤 실행 전체의 절약 시간 합 (음수면 더 걸림), `saved_ms_by_indexes` 그중 적용된 추천 인덱스와 관련된 쿼리 |
+| `indexes` | `{priority, ddl, index}`. `index` 는 실제로 만들어진 인덱스 이름, 없으면 null |
+| `queries` | 아래 |
+
+| `queries[]` 필드 | 내용 |
+|---|---|
+| `queryid` / `rank` / `query` | 기준 파일의 값 |
+| `verdict` | `faster`, `slower`, `same` (차이 20% 이내), `no_data` (적용 뒤 실행이 `min_calls` 미만) |
+| `calls_before` / `calls_after` | 기준까지의 누적 / 그 뒤의 호출 수 |
+| `mean_ms_before` / `mean_ms_after` / `change_pct` | 평균 시간과 변화율 (%). `no_data` 면 뒤의 두 값은 null |
+| `blocks_before` / `blocks_after` | 호출당 읽은 블록 (캐시 포함). 시간만 바뀌고 이 값이 같으면 캐시나 부하 차이일 수 있음 |
+| `saved_ms` | (전 평균 - 후 평균) × `calls_after` |
+| `indexes_applied` | 이 쿼리와 관련되고 실제로 적용된 추천 번호 |
+
+## plan-log
+
+쿼리와 진단 근거의 실제 값은 `?` 로 가려져 있습니다.
+
+| 필드 | 내용 |
+|---|---|
+| `files` / `period` | 읽은 파일 이름 / 로그의 처음과 끝 시각 `{from, to}` |
+| `database` / `server_version` | `--dsn` 을 줬을 때만. 아니면 null |
+| `summary` | `plans` 읽은 계획 수, `queries` 쿼리 종류, `diagnosed`, `total_ms`, `text_format_plans` text 형식이라 못 읽은 수, `broken_plans` 깨진 수, `hypopg` |
+| `indexes` | `--dsn` 이 있으면 `workload` 의 `indexes` 와 같고 `queryid` 대신 `query_id`. 없으면 `verified` 가 false 인 후보 |
+| `statistics` / `skipped` | `workload` 와 같은 뜻 (`query_id` 사용). `skipped` 는 인덱스 검증만 못 한 쿼리 |
+| `queries` | `{query_id, rank, query, calls, total_ms, mean_ms, max_ms, analyzed, tables, findings, hotspots}`. 가장 느렸던 실행 기준 |
+
+`query_id` 는 값을 가린 쿼리의 해시라 pg_stat_statements 의 `queryid` 와 다릅니다.
 
 ## index-check
 

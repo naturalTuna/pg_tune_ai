@@ -118,6 +118,20 @@ def code_only(sql: str) -> str:
     return _scan(sql or "")[0]
 
 
+_LITERAL = re.compile(r"""("(?:[^"]|"")+")|\b[eExXbBnN]?'\s*'|'\s*'|(?<![\w$."])\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b""")
+
+
+def mask_literals(sql: str) -> str:
+    """문자열과 숫자를 ? 로 바꾸고 주석을 뺀 한 줄. 값만 다른 쿼리를 묶거나, 값을 감추고 보여줄 때 쓴다."""
+    try:
+        code = code_only(sql)
+    except SqlGuardError:
+        return "(해석할 수 없는 쿼리)"
+    s = _LITERAL.sub(lambda m: m.group(1) or "?", code)
+    s = re.sub(r"\(\s*\?(?:\s*,\s*\?)+\s*\)", "(?)", s)      # IN 목록은 길이가 달라도 같은 쿼리
+    return re.sub(r"\s+", " ", s).strip().rstrip(";").strip()
+
+
 def single_statement(sql: str) -> str:
     stmts = split_statements(sql)
     if not stmts:

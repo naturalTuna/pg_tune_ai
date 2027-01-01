@@ -47,6 +47,9 @@ pip3 install .                    # 또는 설치 → pgtune 명령
 | `tune` | ★ 전체: 진단 → 테이블 통계 → 인덱스 후보(hypopg) → 실행계획 대안(pg_hint_plan) → 설정 실험 → 우선순위 추천 |
 | `workload` | ★ 느린 쿼리 Top N 일괄 진단 → 여러 쿼리에 도움 되는 인덱스를 묶어 우선순위 추천 ([아래](#워크로드-진단-workload)) |
 | `snapshot` / `compare` | 업그레이드 전후 실행계획 비교 → 바뀐 쿼리와 확인할 것만 표시 ([아래](#업그레이드-비교-snapshot--compare)) |
+| `effect` | 추천을 적용하기 전과 후의 실제 실행시간 비교 ([아래](#적용-전후-비교-effect)) |
+| `plan-log` | auto_explain 로그의 실제 계획 진단 ([아래](#로그-진단-plan-log)) |
+| `report` | 결과 JSON 들을 제출용 HTML 파일 하나로 ([아래](#제출용-리포트-report)) |
 | `analyze` | 진단만 (규칙 + 핫스팟 + 후보 목록). `--plan-file plan.json` 으로 오프라인 진단 가능 |
 | `verify` | 인덱스 1개를 hypopg 로 검증 |
 | `hint` | 힌트 1개를 pg_hint_plan 으로 실험 (`--hint "HashJoin(o c)"`) |
@@ -181,6 +184,57 @@ python3 pgtune.py compare --before before.json --dsn "host=new dbname=app user=p
 - 파일에는 쿼리 원문이 들어 있습니다 (권한 600 으로 저장)
 - JSON 형식: [docs/compare_json.md](docs/compare_json.md)
 
+### 적용 전후 비교 (`effect`)
+
+추정이 아니라 **운영 중 실제로 걸린 시간**을 비교합니다. 쿼리를 시험 실행하지 않습니다.
+
+```bash
+# 1) 인덱스를 만들기 직전
+python3 pgtune.py workload --dsn "..." --format json --no-log > before.json
+# 2) 추천 인덱스를 만들고 평소처럼 운영
+# 3) 나중에
+python3 pgtune.py effect --before before.json --dsn "..."
+```
+
+- pg_stat_statements 누적값의 차이로 계산하므로 1) 은 꼭 적용 **직전**에 만드세요
+- 시간만 줄고 읽은 블록 수가 그대로면 캐시나 부하 차이일 수 있어 따로 표시합니다
+- 메이저 버전이 바뀌면 비교할 수 없습니다 (`snapshot` / `compare` 사용)
+
+### 로그 진단 (`plan-log`)
+
+"가끔만 느린 쿼리" 를 그때의 실제 계획으로 진단합니다. 로그 파일만 있으면 DB 에 접속하지 않아도 됩니다.
+
+```bash
+python3 pgtune.py plan-log --file postgresql-Mon.log
+python3 pgtune.py plan-log --file postgresql.csv --dsn "..."     # 인덱스 후보를 hypopg 로 검증
+```
+
+서버 설정 예 (새 접속부터 적용, 재시작 불필요)
+
+```
+session_preload_libraries = 'auto_explain'
+auto_explain.log_min_duration = '1s'
+auto_explain.log_format = json        # 필수. text 형식은 읽지 못함
+auto_explain.log_analyze = on         # 실제 행 수까지 진단. 모든 쿼리에 측정 부담이 생김
+auto_explain.log_timing = off         # 그 부담을 줄임
+```
+
+- stderr / csvlog / jsonlog 를 자동으로 구분하고 `.gz` 도 읽습니다. syslog 로 보낸 로그는 지원하지 않습니다
+- 로그에는 실제 값이 있지만 출력에서는 `?` 로 가립니다
+- PL/pgSQL 함수 안의 쿼리는 변수 이름이 그대로 남아 `--dsn` 검증을 못 할 수 있습니다 (로그 진단은 됨)
+
+### 제출용 리포트 (`report`)
+
+```bash
+python3 pgtune.py index-check --dsn "..." --format json > index.json
+python3 pgtune.py effect --before before.json --dsn "..." --format json --no-log > effect.json
+python3 pgtune.py report --in before.json --in effect.json --in index.json \
+  --title "○○ 운영 DB 성능 점검" --author "홍길동" --out report.html
+```
+
+HTML 파일 하나이고 외부 주소를 쓰지 않습니다. 브라우저에서 인쇄하면 A4 PDF 로 저장됩니다.
+`workload` / `plan-log` / `effect` 결과의 쿼리는 값이 가려져 있지만, 쿼리에 값이 직접 남은 경우(유틸리티 문 등)가 없는지 제출 전에 확인하세요.
+
 ### 진단 규칙 (15종)
 
 | 규칙 | 감지 | 조치 방향 |
@@ -231,7 +285,7 @@ python3 pgtune.py compare --before before.json --dsn "host=new dbname=app user=p
 
 ## 로그
 
-`tune` / `workload` / `compare` 는 `./pgtune_log/{명령}_{id}_{날짜}.log` 에 누적 기록 (`--no-log` 로 끔).
+`tune` / `workload` / `compare` / `effect` / `plan-log` 는 `./pgtune_log/{명령}_{id}_{날짜}.log` 에 누적 기록 (`--no-log` 로 끔).
 DSN 비밀번호는 마스킹, 디렉토리 0700 / 파일 0600.
 
 ---
@@ -275,7 +329,7 @@ GitHub Actions 에서 PostgreSQL 13 ~ 19 + hypopg + pg_stat_statements 로 자�
 
 | | pgtune | Dexter | pg_qualstats (+ PoWA) | explain.dalibo (pev2) |
 |---|---|---|---|---|
-| 입력 | 쿼리 1건 / 플랜 파일 / pg_stat_statements Top N | 로그 / pg_stat_statements 워크로드 | 실행된 조건절 통계 | 플랜 1건 |
+| 입력 | 쿼리 1건 / 플랜 파일 / pg_stat_statements Top N / auto_explain 로그 | 로그 / pg_stat_statements 워크로드 | 실행된 조건절 통계 | 플랜 1건 |
 | 인덱스 검증 | hypopg (표현식 포함) | hypopg | hypopg (PoWA) | - |
 | 실행계획 대안 / 설정 실험 | pg_hint_plan, SET | - | - | - |
 | 진단 규칙 / 쿼리 수정 권고 | 15종 | - | - | 시각화 |

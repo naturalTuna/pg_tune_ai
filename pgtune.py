@@ -10,6 +10,9 @@ pgtune.py  —  규칙 기반 PostgreSQL 쿼리 튜닝 (AI 없음, 표준 라이
   workload     느린 쿼리 Top N 일괄 진단 (pg_stat_statements) → 여러 쿼리에 도움 되는 인덱스를 묶어서 추천
   snapshot     상위 쿼리의 실행계획을 파일로 저장 (업그레이드 전 구버전에서)
   compare      저장한 계획과 신버전의 계획 비교 → 바뀐 쿼리만 표시
+  plan-log     auto_explain 로그의 실제 계획 진단 (DB 접속 없이도 됨)
+  effect       추천을 적용하기 전과 후의 실제 실행시간 비교
+  report       위 명령들의 JSON 을 모아 HTML 리포트 파일 하나로 만들기
   analyze      진단만 (규칙 + 핫스팟 + 후보 목록)
   verify       인덱스 1개를 hypopg 로 검증
   hint         힌트 1개를 pg_hint_plan 으로 실험 (예: --hint "HashJoin(a b)")
@@ -36,18 +39,21 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 
 import analyzer
+import effect
 import extstats
+import htmlreport
 import verifier
 import hint_verifier
 import stats_check
 import index_check
 import tunelog
 import pgexec
+import planlog
 import upgrade
 import workload
 
 
-VERSION = "1.0.0"          # setup.py, manifest.json 과 같아야 함 (테스트로 확인)
+VERSION = "1.1.0"          # setup.py, manifest.json 과 같아야 함 (테스트로 확인)
 SCHEMA_VERSION = 1         # tune / analyze / verify / hint / stats / index-check 의 JSON. docs/json.md
 
 
@@ -276,6 +282,36 @@ def cmd_compare(a) -> int:
     return 0
 
 
+def cmd_plan_log(a) -> int:
+    r = planlog.run(a.file, a.dsn, a.top, a.min_ms, a.log_db, a.search_path, a.write_cost_us)
+    report = planlog.format_report(r)
+    if a.format == "json":
+        _print_json("plan-log", r)
+    else:
+        print(report)
+    if not a.no_log:
+        tunelog.write("plan-log", " ".join(a.file), report, dsn=a.dsn)
+    return 0
+
+
+def cmd_effect(a) -> int:
+    r = effect.run(a.before, a.dsn, a.min_calls)
+    report = effect.format_report(r)
+    if a.format == "json":
+        _print_json("effect", r)
+    else:
+        print(report)
+    if not a.no_log:
+        tunelog.write("effect", a.before, report, dsn=a.dsn)
+    return 0
+
+
+def cmd_report(a) -> int:
+    htmlreport.write(a.input, a.out, a.title, a.author, a.force)
+    print(f"저장: {a.out}")
+    return 0
+
+
 def _positive(s: str) -> int:
     n = int(s)
     if n < 1:
@@ -356,6 +392,35 @@ def build_parser():
     cp.add_argument("--format", choices=["text", "json"], default="text")
     cp.add_argument("--no-log", action="store_true")
     cp.set_defaults(func=cmd_compare)
+
+    pl = sub.add_parser("plan-log", help="auto_explain 로그의 실제 계획 진단")
+    pl.add_argument("--file", required=True, action="append",
+                    help="PostgreSQL 로그 (stderr / csvlog / jsonlog, .gz 가능, - 는 표준 입력). 여러 번 지정 가능")
+    pl.add_argument("--dsn", help="주면 인덱스 후보를 hypopg 로 검증. 없으면 로그만 보고 미검증 후보로 표시")
+    pl.add_argument("--top", type=_positive, default=20, help="총 실행시간 상위 쿼리 수 (기본 20)")
+    pl.add_argument("--min-ms", type=_non_negative, default=0, help="이보다 빠른 실행은 무시 (기본 0)")
+    pl.add_argument("--log-db", help="이 DB 의 로그만 (csvlog / jsonlog 만 구분 가능)")
+    pl.add_argument("--search-path", help="스키마를 생략한 쿼리를 해석할 search_path")
+    pl.add_argument("--write-cost-us", type=_non_negative, default=workload.WRITE_COST_US, help="workload 와 같음")
+    pl.add_argument("--format", choices=["text", "json"], default="text")
+    pl.add_argument("--no-log", action="store_true")
+    pl.set_defaults(func=cmd_plan_log)
+
+    ef = sub.add_parser("effect", help="추천 적용 전후의 실제 실행시간 비교")
+    common(ef, need_sql=False)
+    ef.add_argument("--before", required=True, help="적용하기 직전에 workload --format json 으로 저장한 파일")
+    ef.add_argument("--min-calls", type=_positive, default=5, help="적용 뒤 이 횟수 이상 실행된 쿼리만 판정 (기본 5)")
+    ef.add_argument("--no-log", action="store_true")
+    ef.set_defaults(func=cmd_effect)
+
+    rp = sub.add_parser("report", help="JSON 결과를 HTML 리포트 파일 하나로")
+    rp.add_argument("--in", dest="input", required=True, action="append",
+                    help="workload / compare / effect / plan-log / index-check 의 JSON 파일. 여러 번 지정 가능")
+    rp.add_argument("--out", required=True, help="만들 HTML 파일 (권한 600)")
+    rp.add_argument("--title", default="PostgreSQL 성능 점검 리포트")
+    rp.add_argument("--author", default="", help="작성자 (표지에 표시)")
+    rp.add_argument("--force", action="store_true", help="이미 있는 파일을 덮어씀")
+    rp.set_defaults(func=cmd_report)
 
     an = sub.add_parser("analyze", help="진단만")
     an.add_argument("--dsn"); an.add_argument("--sql"); an.add_argument("--plan-file")

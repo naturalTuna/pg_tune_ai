@@ -30,6 +30,9 @@ OPTIONS = {
     "hint": "--dsn --sql --format --analyze --no-analyze --hint --expect",
     "stats": "--dsn --sql --format",
     "index-check": "--dsn --format --min-scans --exact-bloat --node",
+    "plan-log": "--file --dsn --top --min-ms --log-db --search-path --write-cost-us --format --no-log",
+    "effect": "--before --dsn --min-calls --format --no-log",
+    "report": "--in --out --title --author --force",
 }
 FIELDS = {
     "tune": "diagnosis stats extended_statistics index_verified recommended_indexes index_failed experiments",

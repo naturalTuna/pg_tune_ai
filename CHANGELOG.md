@@ -2,6 +2,14 @@
 
 버전은 `setup.py` 와 `manifest.json` 의 `version`, git 태그 `vX.Y.Z`, 릴리스 파일 `pgtune-X.Y.Z.tar.gz` 가 모두 같습니다.
 
+## [1.1.0] - 2027-01-02
+
+- **`effect` 추가**: 추천을 적용하기 전과 후의 **실제 실행시간** 비교. 적용 직전의 `workload` JSON 과 지금의 pg_stat_statements 를 빼서 계산하고, 추천 인덱스가 실제로 만들어졌는지도 확인
+- **`plan-log` 추가**: auto_explain 로그(stderr / csvlog / jsonlog, `.gz`)의 실제 계획 진단. DB 접속 없이도 되고, `--dsn` 을 주면 인덱스를 묶어 hypopg 로 검증. 값은 `?` 로 가려서 출력
+- **`report` 추가**: `workload` / `effect` / `plan-log` / `compare` / `index-check` 의 JSON 을 모아 제출용 HTML 파일 하나로. 외부 주소를 쓰지 않아 폐쇄망에서 열리고, 인쇄하면 A4 PDF
+- `<>`, `NOT LIKE` 로만 쓰인 컬럼을 인덱스 후보의 키에 넣던 문제 수정
+- 1ms 보다 짧은 시간을 `0.0ms` 대신 소수점 둘째 자리까지 표시
+
 ## [1.0.0] - 2027-01-02
 
 명령, 옵션, 종료 코드, JSON 형식을 고정했습니다. 1.x 동안 지키는 범위는 [docs/compat.md](docs/compat.md).

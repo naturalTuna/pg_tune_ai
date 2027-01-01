@@ -224,6 +224,8 @@ def fetch_writes(dsn: str, tdsn: str, db: str, search_path: str | None) -> dict:
     """{최상위 테이블: [{kind, rows, set_cols}]}"""
     sch = verifier.run_sql(dsn, "SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace "
                                 "WHERE e.extname = 'pg_stat_statements';").strip()
+    if not sch:
+        return {}                # 로그만으로 진단할 때는 없어도 됨
     rows = json.loads(pgexec.run_psql(dsn, f"""
 SELECT coalesce(json_agg(t), '[]') FROM (
   SELECT min(query) AS query, sum(rows)::bigint AS rows
@@ -411,7 +413,10 @@ def apply_values(dsn: str, ex: Explainer, queries: list) -> None:
         except (RuntimeError, ValueError):
             continue                     # 값이 그 자리에 안 맞는 형태 → 일반 계획 그대로
         est = [returned_rows(r["Plan"]) for r in roots]
-        p, basis = common_share(q["rows"] / max(q["calls"], 1), est[0], est[1], share)
+        if q["rows"] is None:                # 로그에 실제 행 수가 없음
+            p, basis = share, "frequency"
+        else:
+            p, basis = common_share(q["rows"] / max(q["calls"], 1), est[0], est[1], share)
         q["variants"] = [(p, trial[0]), (1 - p, trial[1])]
         costs = [verifier.top_cost(r["Plan"]) for r in roots]
         q["cost"] = p * costs[0] + (1 - p) * costs[1]
@@ -452,6 +457,8 @@ def suggest_statistics(dsn: str, queries: list) -> list:
     """추정 행 수와 호출당 실제 행 수가 크게 다른 쿼리에서 CREATE STATISTICS 가 도움 될 곳을 찾는다."""
     found, cache = {}, {}
     for q in queries:
+        if q["rows"] is None:
+            continue
         plan = q["plan"]
         body = (plan.get("Plans") or [plan])[0] if plan.get("Node Type") == "ModifyTable" else plan
         if any(n.get("Node Type") in ("Limit", "SetOp", "WindowAgg", "Unique") for n in analyzer.walk(body)):
@@ -1227,7 +1234,7 @@ def _diagnose(dsn: str, ex: Explainer, rows: list) -> tuple:
             sql = sqlguard.single_statement(r["query"])
             fixed = fix_typed_params(sql, ex.version()) if generic else sql
             notes = query_notes(r["query"], fixed != sql)
-            limited = infer_limit(fixed, r["rows"], r["calls"]) if "limit_param" in notes else None
+            limited = infer_limit(fixed, r["rows"], r["calls"]) if "limit_param" in notes and r["rows"] is not None else None
             if limited:
                 fixed = limited
                 notes[notes.index("limit_param")] = "limit_inferred"
@@ -1369,12 +1376,14 @@ def _recommend(ex: Explainer, queries: list, tables: dict) -> tuple:
 
 
 def run(dsn: str, db: str | None = None, top: int = 20, sort: str = "total", min_calls: int = 10,
-        search_path: str | None = None, write_cost_us: float = WRITE_COST_US, others: list | None = None) -> dict:
-    """others: 같은 클러스터의 나머지 노드 DSN (미사용 인덱스 판정에만 씀)"""
+        search_path: str | None = None, write_cost_us: float = WRITE_COST_US, others: list | None = None,
+        source: dict | None = None) -> dict:
+    """others: 같은 클러스터의 나머지 노드 DSN (미사용 인덱스 판정에만 씀)
+    source: pg_stat_statements 대신 진단할 쿼리 (fetch_top 과 같은 모양). planlog 가 로그의 쿼리를 넘긴다"""
     info = server_info(dsn)
     target = db or info["db"]
     tdsn = db_dsn(dsn, target) if target != info["db"] else dsn
-    data = fetch_top(dsn, target, top, sort, min_calls)
+    data = source or fetch_top(dsn, target, top, sort, min_calls)
     hypo = verifier.hypopg_schema(tdsn)
     ex = Explainer(tdsn, search_path, hypo)
     ok, skipped = _diagnose(tdsn, ex, data["rows"])
@@ -1481,7 +1490,12 @@ def _dur(ms: float) -> str:
         return f"{ms / 3600000:,.1f}시간"
     if ms >= 60000:
         return f"{ms / 60000:,.1f}분"
-    return f"{ms / 1000:,.1f}초" if ms >= 1000 else f"{ms:,.1f}ms"
+    return f"{ms / 1000:,.1f}초" if ms >= 1000 else f"{ms:.2f}ms" if 0 < ms < 1 else f"{ms:,.1f}ms"
+
+
+def local_time(iso: str) -> str:
+    """ISO 8601(UTC) → 이 컴퓨터의 시간대로."""
+    return datetime.fromisoformat(iso).astimezone().strftime("%Y-%m-%d %H:%M")
 
 
 def _size(b: int) -> str:
