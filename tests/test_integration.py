@@ -134,6 +134,25 @@ ANALYZE orders; ANALYZE victim;
         self.assertNotIn("topsecret", clean)
         self.assertEqual(env["PGPASSWORD"], "topsecret")
 
+    def test_timeouts_applied(self):
+        """DSN 에 options= 가 있어도 기본 timeout 이 적용돼야 함 (libpq 는 이때 PGOPTIONS 를 무시)."""
+        show = "SHOW statement_timeout; SHOW lock_timeout;"
+        clean, pw = sqlguard.split_password(DSN)
+        uri = "postgresql:///?" + "&".join(clean.split())
+        for dsn in (DSN, self.dsn):
+            self.assertEqual(pgexec.run_psql(dsn, show).split(), ["5min", "5s"], dsn)
+        custom = DSN + " options='-c statement_timeout=9s'"           # 사용자가 DSN 에 적은 값은 존중
+        self.assertEqual(pgexec.run_psql(custom, show).split(), ["9s", "5s"])
+        os.environ["PGPASSWORD"], old = pw or "", os.environ.get("PGPASSWORD")
+        try:
+            for opt, want in (("-c%20search_path%3Dpgtune_it", ["5min", "5s"]),
+                              ("-c%20statement_timeout%3D9s", ["9s", "5s"])):
+                self.assertEqual(pgexec.run_psql(uri + "&options=" + opt, show).split(), want)
+        finally:
+            os.environ.pop("PGPASSWORD")
+            if old is not None:
+                os.environ["PGPASSWORD"] = old
+
     def test_cli_tune_runs(self):
         out = subprocess.run([sys.executable, os.path.join(ROOT, "pgtune.py"), "--statement-timeout", "60s",
                               "tune", "--dsn", self.dsn, "--sql", "SELECT * FROM orders WHERE status = 'A'",
