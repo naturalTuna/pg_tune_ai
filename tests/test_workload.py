@@ -36,6 +36,15 @@ class TextTest(unittest.TestCase):
         self.assertEqual(w.query_notes("SELECT 1 FROM t WHERE a IN ($1 /*, ... */) AND b LIKE $2 LIMIT $3", False),
                          ["in_list_squashed", "limit_param", "like_param"])
 
+    def test_infer_limit(self):
+        f = w.infer_limit
+        self.assertEqual(f("SELECT * FROM t WHERE a=$1 LIMIT $2", 200, 10), "SELECT * FROM t WHERE a=$1 LIMIT 20")
+        for s, rows, calls in (("SELECT * FROM t LIMIT $1", 199, 10),                 # 매번 같은 행 수가 아님
+                               ("SELECT * FROM t LIMIT $1", 0, 10), ("SELECT * FROM t LIMIT $1", 20, 1),
+                               ("SELECT * FROM t LIMIT $1 OFFSET $2", 200, 10),
+                               ("SELECT * FROM (SELECT * FROM t LIMIT $1) x", 200, 10)):
+            self.assertIsNone(f(s, rows, calls), s)
+
     def test_system_query(self):
         for s in ("SELECT $1", "SELECT set_config($1, $2, $3)", "SELECT * FROM pg_stat_activity", "SELECT version()"):
             self.assertTrue(w.is_system_query(s), s)
@@ -51,7 +60,7 @@ class TextTest(unittest.TestCase):
 
 def ix(keys, options=None, **kw):
     return dict({"name": "public.ix", "valid": True, "am": "btree", "plain": True, "constraint": False,
-                 "include": 0, "keys": keys, "options": options or [0] * len(keys)}, **kw)
+                 "include": [], "predicate": None, "keys": keys, "options": options or [0] * len(keys)}, **kw)
 
 
 class ExistingIndexTest(unittest.TestCase):
@@ -73,6 +82,15 @@ class ExistingIndexTest(unittest.TestCase):
         self.assertEqual(w.replaceable(["a", "b"], [ix(["a"])]), ["public.ix"])
         self.assertEqual(w.replaceable(["a", "b"], [ix(["a"], constraint=True)]), [])  # PK / UNIQUE
         self.assertEqual(w.replaceable(["a"], [ix(["a"])]), [])
+        self.assertEqual(w.replaceable(["a"], [ix(["a"])], ["b"]), ["public.ix"])                    # INCLUDE 만 추가
+        self.assertEqual(w.replaceable(["a", "b"], [ix(["a"], include=["z"])]), [])                   # 기존 INCLUDE 가 빠짐
+        self.assertEqual(w.replaceable(["a", "b"], [ix(["a"])], pred="x IS NULL"), [])                # partial 은 대신 못 함
+
+    def test_covered_include_and_partial(self):
+        self.assertTrue(w.covered_by(["a"], [ix(["a", "b"])], ["b"]))
+        self.assertIsNone(w.covered_by(["a"], [ix(["a"])], ["b"]))
+        self.assertTrue(w.covered_by(["a"], [ix(["a"], predicate="(x IS NULL)")], pred="x IS NULL"))
+        self.assertIsNone(w.covered_by(["a"], [ix(["a"], predicate="x IS NULL")]))
 
     def test_invalid(self):
         self.assertEqual(w.invalid_same(["a"], [ix(["a"], valid=False)]), ["public.ix"])
@@ -106,6 +124,63 @@ class IndexFilterTest(unittest.TestCase):
              "Plan Rows": 5000, "Recheck Cond": "(t.a = $1)"}]}]}
         f = analyzer.rule_sort_for_limit(plan, None, {})
         self.assertEqual(analyzer.derive_index_candidates([f])[0].ddl, "CREATE INDEX ON t (a, c DESC)")
+
+
+COLS = {"gone": {"width": 8, "nulls": 0.9}, "done": {"width": 8, "nulls": 0.01}, "amt": {"width": 4, "nulls": 0},
+        "active": {"width": 1, "nulls": 0, "bool": True, "vals": "{f,t}", "freqs": [0.95, 0.05]},
+        "note": {"width": 300, "nulls": 0}, "kind": {"width": 4, "nulls": 0}, "nostat": {"width": None, "nulls": None}}
+
+
+class PartialTest(unittest.TestCase):
+    def preds(self, cond):
+        return [p for _, p, _ in w.const_predicates(cond, COLS)]
+
+    def test_const_predicates(self):
+        self.assertEqual(self.preds("((t.done IS NULL) AND t.active AND (t.amt = $1))"), ["done IS NULL", "active"])
+        self.assertEqual(self.preds("(gone IS NOT NULL)"), ["gone IS NOT NULL"])
+
+    def test_not_useful_or_unsafe(self):
+        for c in ("(t.gone IS NULL)", "(NOT t.active)", "(t.nostat IS NULL)", "((t.done IS NULL) OR t.active)",
+                  "(t.kind = 1)", "(t.note = ') AND (done IS NULL'::text)"):
+            self.assertEqual(self.preds(c), [], c)
+
+    def test_candidates_drop_predicate_column_and_use_sort(self):
+        plan = {"Node Type": "Sort", "Sort Key": ["t.amt DESC"], "Plans": [
+            {"Node Type": "Seq Scan", "Relation Name": "t", "Schema": "public", "Alias": "t",
+             "Filter": "((t.done IS NULL) AND (t.kind = $1))"}]}
+        qq = {"plan": plan, "generic": True, "cands": [{"rel": "public.t", "cols": ["done", "kind"]}]}
+        w.add_partial_candidates([qq], {"public.t": {"root": "public.t", "columns": COLS}})
+        self.assertEqual([c["cols"] for c in qq["cands"] if c.get("pred") == "done IS NULL"], [["kind"], ["kind", "amt DESC"]])
+
+    def test_ddl(self):
+        self.assertEqual(w.make_ddl("public.t", ["a DESC"], ["B"], "x IS NULL"),
+                         'CREATE INDEX ON public.t (a DESC) INCLUDE ("B") WHERE x IS NULL')
+
+
+class IncludeTest(unittest.TestCase):
+    def test_include_for(self):
+        f = w.include_for
+        self.assertEqual(f(["kind"], ["SELECT sum(amt), count(*) FROM t WHERE kind = $1"], COLS), ["amt"])
+        self.assertIsNone(f(["kind"], ["SELECT * FROM t WHERE kind = $1"], COLS))
+        self.assertIsNone(f(["kind"], ["SELECT t.* FROM t WHERE kind = $1"], COLS))
+        self.assertIsNone(f(["kind"], ["SELECT note FROM t WHERE kind = $1"], COLS))           # 너무 넓음
+        self.assertIsNone(f(["kind"], ["SELECT kind FROM t WHERE kind = $1"], COLS))           # 더할 것이 없음
+        self.assertIsNone(f(["kind"], ["SELECT nostat FROM t WHERE kind = $1"], COLS))         # 폭을 모름
+
+    def refine(self, after):
+        c = {"cols": ["a"], "ddl": "k"}
+        v = {"cols": ["a"], "ddl": "v"}
+        out = w.refine_include([c], [], {"1": 10000.0}, {"1": 1}, lambda cs: {"1": after if cs[0] is v else 2000.0},
+                               lambda x: [v] if x is c else [])
+        return out[0]["ddl"]
+
+    def test_refine(self):
+        self.assertEqual(self.refine(50.0), "v")
+        self.assertEqual(self.refine(1800.0), "k")             # 원래의 2% 만 더 줄어듦 → INCLUDE 안 붙임
+
+    def test_existing_cols(self):
+        self.assertEqual(w.existing_cols(ix(["a", '"B"', "lower(c)"], [3, 0, 0])), ["a DESC", "B", "(lower(c))"])
+        self.assertIsNone(w.existing_cols(ix(["a"], [2])))
 
 
 class MergeTest(unittest.TestCase):
@@ -210,7 +285,7 @@ class SkewTest(unittest.TestCase):
     def test_param_equalities(self):
         plan = {"Node Type": "Seq Scan", "Relation Name": "t", "Schema": "app",
                 "Filter": "(((t.s)::text = $1) AND (t.r > $2) AND (t.x = ANY (ARRAY[$3, $4])) AND (t.k = o.id) AND (t.c = 5))"}
-        self.assertEqual([c for _, c, _ in w.param_equalities(plan)], ["s", "x"])
+        self.assertEqual([(c, n) for _, c, _, n in w.param_equalities(plan)], [("s", 1), ("x", None)])
 
 
 if __name__ == "__main__":

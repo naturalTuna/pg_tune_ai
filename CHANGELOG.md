@@ -2,6 +2,17 @@
 
 버전은 `setup.py` 와 `manifest.json` 의 `version`, git 태그 `vX.Y.Z`, 릴리스 파일 `pgtune-X.Y.Z.tar.gz` 가 모두 같습니다.
 
+## [0.6.0] - 2027-01-01
+
+- `workload` 가 추천하는 인덱스 종류 추가 (모두 hypopg 로 비교해서 나을 때만)
+  - **partial**: `deleted_at IS NULL`, `active` 처럼 값이 고정된 조건. 맞는 행이 절반 이하일 때
+  - **INCLUDE**: 테이블을 읽지 않아도 되게 하는 컬럼 추가. 기존 인덱스에 붙이는 것도 비교
+  - 드문 값만 담는 partial: 값 쏠림이 있는 쿼리에 참고로 표시 (점수 미포함, 실제 값은 출력하지 않음)
+- `workload` 에 **기존 인덱스 정리 후보** 추가: 추천이 대신하는 것 / 중복 / 미사용 / INVALID. 숨겨 봤을 때 진단한 쿼리가 나빠지면 제외
+- `LIMIT $1` 쿼리: 호출마다 반환 행 수가 같으면 그 값을 LIMIT 으로 넣어 진단 (플래너의 "전체의 10%" 가정 때문에 추천이 틀리던 문제)
+- JSON 추가: `cleanup`, `indexes[].include`, `indexes[].predicate`, `queries[].skew[].partial_index` (`schema_version` 1 그대로)
+- `index-check`: 파티션 부모 인덱스에 붙은 자식 인덱스를 미사용 / 중복으로 보고하던 문제 수정 (따로 지울 수 없음)
+
 ## [0.5.0] - 2027-01-01
 
 0.4.0 은 따로 릴리스하지 않고 이 버전에 합쳤습니다.

@@ -21,6 +21,7 @@
 | `options` | object | 실행 옵션 `top`, `sort`, `min_calls`, `search_path`, `write_cost_us` |
 | `summary` | object | 아래 |
 | `indexes` | array | 추천 인덱스, 우선순위 순 |
+| `cleanup` | object | 기존 인덱스 정리 후보 (아래) |
 | `queries` | array | 진단한 쿼리 |
 | `skipped` | array | 건너뛴 쿼리와 이유 |
 | `excluded_candidates` | array | 추천에서 뺀 후보 `{ddl, reason, detail}` |
@@ -43,6 +44,8 @@
 |---|---|---|
 | `priority` | int | 1 부터. `estimated_net_ms` 가 큰 순 (미검증이면 관련 쿼리의 총 실행시간 순) |
 | `table` / `columns` | string / array | 예: `"app.orders"` / `["cust_id", "created_at DESC"]` |
+| `include` | array | INCLUDE 컬럼. 없으면 빈 배열 |
+| `predicate` | string \| null | partial 인덱스의 WHERE 조건 |
 | `ddl` | string | `CREATE INDEX ...;` |
 | `ddl_concurrently` | string \| null | 운영용 DDL. 파티션 부모 테이블은 null |
 | `verified` | bool | hypopg 로 플래너가 쓰는 것을 확인했는지 |
@@ -62,6 +65,24 @@
 
 `cost_before` 는 먼저 고른 인덱스가 이미 있다고 본 cost 이고, `improvement_pct` 는 **원래 cost** 대비 이 인덱스가 더 줄인 비율입니다.
 그래서 인덱스별 절감 시간을 더해도 이중으로 세지 않습니다.
+
+## cleanup
+
+| 필드 | 내용 |
+|---|---|
+| `items` | 정리 후보 (아래). 없으면 빈 배열 |
+| `stats_since` | 사용 횟수(`idx_scan`) 집계 시작. 알 수 없으면 `"불명"`, 후보가 없으면 null |
+| `ha` | 스탠바이가 있거나 스탠바이에서 실행함. true 면 `idx_scan` 은 이 노드만의 값 |
+
+| `cleanup.items[]` | 내용 |
+|---|---|
+| `index` / `table` / `definition` | 이름 / 테이블 / 만든 DDL |
+| `reasons` | `replaced` 추천이 대신함, `duplicate` 중복, `unused` 사용 기록 없음, `invalid`. 여러 개일 수 있음 |
+| `covered_by` | 대신하는 추천 또는 기존 인덱스. 없으면 null |
+| `ddl` | `DROP INDEX CONCURRENTLY ...;` (출력만 함) |
+| `size_bytes` / `idx_scan` | 크기 / 사용 횟수 |
+| `write_rows` / `estimated_write_saved_ms` | 지우면 줄어드는 쓰기 행 수 / 추정 시간 |
+| `workload_checked` | 숨겨도 **진단한** 쿼리가 나빠지지 않는 것을 확인했는지. 건너뛴 쿼리(`summary.skipped`)는 포함하지 않음 |
 
 ## queries[] 와 skipped[] 공통
 
@@ -95,6 +116,7 @@
 | `assumed_pct` | 일반 계획이 가정한 비율 (%) |
 | `rarest_pct` / `commonest_pct` | 통계상 가장 드문 / 흔한 값의 비율 (%) |
 | `message` | 사람이 읽는 설명 |
+| `partial_index` | 드문 값만 담는 인덱스를 확인한 결과 또는 null: `ddl_template` (값 자리는 `<드문 값>`), `cost_before`, `cost_after`, `estimated_size_bytes` |
 
 ## skipped[] 만
 
@@ -109,7 +131,7 @@
 |---|---|
 | `skipped[].reason` | `generic_plan_unsupported` (PG15 이하의 $n 쿼리), `explain_failed`, `guard_rejected` (한 문장이 아니거나 해석 불가) |
 | `limits[].code` | `generic_plan`, `estimate_only`, `write_cost` |
-| `queries[].notes[].code` | `in_list_squashed`, `limit_param`, `like_param`, `rewritten` |
+| `queries[].notes[].code` | `in_list_squashed`, `limit_param`, `limit_inferred`, `like_param`, `rewritten` |
 | `excluded_candidates[].reason` | `existing_index`, `merged`, `no_gain`, `too_many`, `error` |
 
 ## 예: 저장한 JSON 을 표로 펼치기

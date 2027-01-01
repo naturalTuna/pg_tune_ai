@@ -72,6 +72,7 @@ SELECT
     i.indisprimary                   AS is_primary,
     EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conindid = i.indexrelid) AS backs_constraint,
     i.indisvalid                     AS is_valid,
+    ci.relispartition                AS is_partition_child,
     am.amname                        AS am,
     pg_get_expr(i.indpred, i.indrelid, true) AS predicate,
     ARRAY(SELECT pg_get_indexdef(i.indexrelid, k, true)
@@ -111,7 +112,8 @@ def fetch_ha_state(dsn: str) -> dict:
 def fetch_indexes(dsn: str):
     rows = run_sql_json(dsn, INDEX_QUERY)
     for r in rows:
-        r["is_constraint"] = bool(r["is_primary"] or r["is_unique"] or r["backs_constraint"])
+        r["is_constraint"] = bool(r["is_primary"] or r["is_unique"] or r["backs_constraint"]
+                                  or r["is_partition_child"])      # 부모 인덱스에 붙은 것은 따로 지울 수 없음
         r["columns"] = ",".join(r["key_defs"]) + (" INCLUDE " + ",".join(r["include_defs"])
                                                   if r["include_defs"] else "")
     return rows

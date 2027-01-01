@@ -22,6 +22,7 @@ import uuid
 from datetime import datetime, timezone
 
 import analyzer
+import index_check
 import pgexec
 import sqlguard
 import verifier
@@ -29,6 +30,9 @@ import verifier
 SCHEMA_VERSION = 1
 MIN_GAIN = 0.05            # 원래 cost 의 5% 이상 줄어야 "도움 되는 쿼리" 로 센다
 WRITE_COST_US = 10.0       # 인덱스 1개가 쓰기 1행에 더하는 시간 가정. 실측(PG18, 전부 캐시)은 0.6 ~ 3us, 디스크 I/O 를 감안해 넉넉히
+MIN_INCLUDE_COST = 100.0   # INCLUDE 는 cost 가 이만큼은 줄어야 추천 (PK 로 1행 찾는 쿼리마다 추천되는 것 방지)
+MAX_INCLUDE_COLS, MAX_INCLUDE_WIDTH = 4, 64      # INCLUDE 컬럼 수 / 평균 폭 합계(bytes) 상한
+PARTIAL_MAX_SEL = 0.5      # 조건에 맞는 행이 이 비율 이하일 때만 partial 인덱스를 후보로 만든다
 MAX_CANDS_PER_TABLE = 30   # 테이블당 hypopg 로 비교할 후보 수 상한
 GENERIC_PLAN_MIN = 160000
 
@@ -46,6 +50,7 @@ LIMITS = {
 NOTES = {
     "in_list_squashed": "IN 목록이 하나로 합쳐져 저장됨(PG18+) — 목록 길이가 반영되지 않아 cost 가 실제보다 낮을 수 있음",
     "limit_param": "LIMIT 값이 $n — 플래너가 전체 행의 10% 를 읽는다고 가정함",
+    "limit_inferred": "LIMIT 값을 호출당 반환 행 수(매번 같음)로 추정해 넣고 진단함",
     "like_param": "LIKE 값이 $n — '%...' 로 시작하는 검색이면 B-tree 대신 pg_trgm GIN 인덱스가 필요함",
     "rewritten": "pg_stat_statements 가 저장한 형태(date $1, extract($1 FROM ..))는 문법 오류라 같은 뜻으로 바꿔서 진단함",
 }
@@ -249,7 +254,10 @@ def index_write_rows(cols, writes: list, hot_ratio: float) -> int:
 STATS_Q = """
 SELECT coalesce(json_agg(json_build_object('rel', r.rel, 'col', r.col, 'nd',
          CASE WHEN s.n_distinct < 0 THEN -s.n_distinct * greatest(c.reltuples, 0) ELSE s.n_distinct END,
-         'nulls', s.null_frac, 'freqs', s.most_common_freqs)), '[]')
+         'nulls', s.null_frac, 'freqs', s.most_common_freqs,
+         -- 가장 드문 값. partial 인덱스 비교에만 쓰고 결과에는 절대 넣지 않는다
+         'rare_val', (s.most_common_vals::text::text[])[(SELECT i FROM unnest(s.most_common_freqs) WITH ORDINALITY u(f, i)
+                                                         ORDER BY f, i LIMIT 1)])), '[]')
 FROM json_to_recordset(:'pgtune_c'::json) r(rel text, col name)
 JOIN pg_class c ON c.oid = to_regclass(r.rel) JOIN pg_namespace n ON n.oid = c.relnamespace
 JOIN pg_stats s ON s.schemaname = n.nspname AND s.tablename = c.relname AND s.attname = r.col
@@ -275,7 +283,7 @@ def skew_of(nd: float, nulls: float, freqs: list | None) -> dict | None:
 
 
 def param_equalities(plan: dict) -> list:
-    """[(테이블, 컬럼, 전체 스캔인지)] — 컬럼 = $n 조건만."""
+    """[(테이블, 컬럼, 전체 스캔인지, n)] — 컬럼 = $n 조건만. IN 목록이면 n 은 None."""
     out = []
     for n in analyzer.walk(plan):
         rel = analyzer.qual_rel(n)
@@ -284,8 +292,10 @@ def param_equalities(plan: dict) -> list:
         for key in ("Filter", "Index Cond", "Recheck Cond"):
             cond = analyzer.normalize_cond(n.get(key))
             for m in analyzer._COLREF.finditer(cond):
-                if m.group(3) == "=" and re.match(r"(?:ANY\s*\(.*?)?\$\d", cond[m.end(3):].lstrip()):
-                    item = (_full(rel), sqlguard.unquote_ident(m.group(2)), n["Node Type"] == "Seq Scan")
+                p = re.match(r"(ANY\s*\(.*?)?\$(\d+)", cond[m.end(3):].lstrip()) if m.group(3) == "=" else None
+                if p:
+                    item = (_full(rel), sqlguard.unquote_ident(m.group(2)), n["Node Type"] == "Seq Scan",
+                            None if p.group(1) else int(p.group(2)))
                     if item not in out:
                         out.append(item)
     return out
@@ -299,16 +309,16 @@ def _pct(v: float) -> str:
 def find_skew(dsn: str, queries: list, tables: dict) -> None:
     """queries[*]['skew'] 를 채운다. 실제 값은 내보내지 않고 비율만 쓴다."""
     eqs = {id(q): param_equalities(q["plan"]) if q["generic"] else [] for q in queries}
-    pairs = sorted({(r, c) for v in eqs.values() for r, c, _ in v})
+    pairs = sorted({(r, c) for v in eqs.values() for r, c, _, _ in v})
     stats = {}
     if pairs:
         for s in json.loads(pgexec.run_psql(dsn, STATS_Q, {"pgtune_c": json.dumps(
                 [{"rel": r, "col": c} for r, c in pairs])})):
-            stats[(s["rel"], s["col"])] = skew_of(s["nd"], s["nulls"], s["freqs"])
+            stats[(s["rel"], s["col"])] = (skew_of(s["nd"], s["nulls"], s["freqs"]), s["rare_val"])
     for q in queries:
         q["skew"], seen = [], set()
-        for rel, col, seq in eqs[id(q)]:
-            k = stats.get((rel, col))
+        for rel, col, seq, param in eqs[id(q)]:
+            k, rare_val = stats.get((rel, col), (None, None))
             root = (tables.get(rel) or {}).get("root") or rel
             # 드문 값 문제는 지금 전체 스캔일 때만 의미가 있음. 파티션은 부모 기준으로 한 번만
             if not k or (k["kind"] == "rare" and not seq) or (root, col) in seen:
@@ -323,7 +333,104 @@ def find_skew(dsn: str, queries: list, tables: dict) -> None:
             q["skew"].append({"table": root, "column": col, "kind": k["kind"],
                               "assumed_pct": round(k["avg"] * 100, 4), "rarest_pct": round(k["rare"] * 100, 4),
                               "commonest_pct": round(k["common"] * 100, 4),
-                              "message": msg + ". 실제 값으로 tune --sql 확인 권장"})
+                              "message": msg + ". 실제 값으로 tune --sql 확인 권장", "partial_index": None})
+            if k["kind"] == "rare" and param and rare_val is not None and min(k["rare"], 1) > 0:
+                q.setdefault("_rare", []).append((q["skew"][-1], param, rare_val))
+
+
+def suggest_rare_partial(ex: Explainer, queries: list, chosen: list, tables: dict) -> None:
+    """드문 값을 실제로 넣어 보고, 그 값만 담는 partial 인덱스가 도움이 되는지 확인해 skew 에 붙인다.
+    얼마나 자주 드문 값으로 조회하는지는 알 수 없어 우선순위 점수에는 넣지 않는다.
+    값은 DB 안 비교에만 쓰고 DDL 에는 '<드문 값>' 으로 적는다."""
+    have = [c["ddl"] for c in chosen]
+    for q in queries:
+        for info, param, val in q.pop("_rare", []):
+            lit = "'" + val.replace("'", "''") + "'"
+            rx = re.compile(rf"(?<![\w$])\${param}(?!\d)")
+            rel, col = info["table"], info["column"]
+            conds = " AND ".join(c for r, _, c in scan_conditions(q["plan"])
+                                 if ((tables.get(r) or {}).get("root") or r) == rel)
+            known = (tables.get(rel) or {}).get("columns") or {}
+            keys = [c for c in _eq_range(conds) if c != col and c in known] or [col]
+            sql = _sub_code(rx, lambda m: lit, q["sql"])
+            trial = {"sql": sql, "generic": has_params(sql)}
+            ddl = make_ddl(rel, keys, pred=f"{sqlguard.quote_ident(col)} = {lit}")
+            try:
+                before = verifier.top_cost(ex.run([trial], have)[0][0]["Plan"])
+                roots, oids = ex.run([trial], have + [ddl])
+            except (RuntimeError, ValueError):
+                continue
+            after = verifier.top_cost(roots[0]["Plan"])
+            if before - after >= max(MIN_GAIN * before, MIN_INCLUDE_COST) and _uses(roots[0]["Plan"], oids[-1]):
+                info["partial_index"] = {
+                    "ddl_template": make_ddl(rel, keys, pred=f"{sqlguard.quote_ident(col)} = '<드문 값>'") + ";",
+                    "cost_before": before, "cost_after": after, "estimated_size_bytes": ex.index_sizes([ddl])[0]}
+
+
+# ---------------------------------------------------------------------------
+# 기존 인덱스 정리: 만들 것과 지울 것을 같이 보여준다
+# ---------------------------------------------------------------------------
+CLEANUP_LABEL = {"replaced": "추천 인덱스가 대신함", "duplicate": "다른 기존 인덱스와 중복",
+                 "unused": "통계 기간 동안 사용 기록 없음", "invalid": "INVALID — 조회에 안 쓰이고 쓰기 비용만 발생"}
+
+
+def plan_cleanup(dsn: str, ex: Explainer, indexes: list, chosen: list, cost_with, base: dict, tables: dict,
+                 writes: dict, write_cost_us: float) -> dict:
+    """진단한 쿼리가 읽는 테이블의 기존 인덱스 중 지워도 되는 후보.
+    hypopg 로 그 인덱스를 숨겼을 때 진단한 쿼리가 5% 이상 나빠지면 뺀다."""
+    roots = {(t.get("root") or r): t for r, t in tables.items()}
+    found, idxs = {}, []
+    for ix in index_check.fetch_indexes(dsn):
+        rel = f"{sqlguard.quote_ident(ix['schema_name'])}.{sqlguard.quote_ident(ix['table_name'])}"
+        if rel in tables or rel in roots:
+            idxs.append(dict(ix, rel=rel))
+    by_name = {ix["qual_index"]: ix for ix in idxs}
+
+    def add(name, reason, by=None):
+        if name in by_name:
+            f = found.setdefault(name, {"ix": by_name[name], "reasons": [], "by": None})
+            f["reasons"].append(reason)
+            f["by"] = f["by"] or by
+
+    for ix in idxs:
+        if not ix["is_valid"] and not ix["is_partition_child"]:
+            add(ix["qual_index"], "invalid")
+    for x in indexes:
+        for name in x["replaces_existing"]:
+            add(name, "replaced", f"추천 {x['priority']}번")
+    for d in index_check.check_duplicates(idxs):
+        name = next(i["qual_index"] for i in idxs if i["index_name"] == d.index_name and i["table_name"] == d.table_name)
+        add(name, "duplicate", d.evidence["covering_index"])
+    for ix in idxs:
+        if ix["is_valid"] and index_check.check_unused(ix):
+            add(ix["qual_index"], "unused")
+
+    hide = bool(cost_with) and bool(base) and ex.can_hide()
+    hidden, full = [], cost_with(chosen) if hide else {}
+    items = []
+    for name, f in found.items():
+        ix, checked = f["ix"], False
+        if f["reasons"] != ["invalid"] and hide:
+            try:
+                cost = cost_with(chosen, hidden + [name])
+            except (RuntimeError, ValueError):
+                cost = None
+            if cost is not None:
+                if any(cost[q] - full[q] >= MIN_GAIN * base[q] for q in base if base[q] > 0):
+                    continue              # 진단한 쿼리가 쓰고 있음 → 지우라고 하지 않음
+                hidden.append(name)
+                checked = True
+        t = tables.get(ix["rel"]) or roots.get(ix["rel"]) or {}
+        rows = index_write_rows([c if _ONE_IDENT.match(c) else f"({c})" for c in ix["key_defs"] + ix["include_defs"]],
+                                writes.get(t.get("root") or ix["rel"], []), t.get("hot_ratio") or 0)
+        items.append({"index": name, "table": ix["rel"], "definition": ix["indexdef"], "reasons": f["reasons"],
+                      "covered_by": f["by"], "ddl": f"DROP INDEX CONCURRENTLY {name};",
+                      "size_bytes": ix["index_bytes"], "idx_scan": ix["idx_scan"], "write_rows": rows,
+                      "estimated_write_saved_ms": round(rows * write_cost_us / 1000, 1), "workload_checked": checked})
+    ha = index_check.fetch_ha_state(dsn) if items else {}
+    return {"items": sorted(items, key=lambda i: (-i["estimated_write_saved_ms"], -i["size_bytes"], i["index"])),
+            "stats_since": index_check.fetch_stats_reset(dsn) if items else None,
+            "ha": bool(ha.get("replicas") or ha.get("in_recovery"))}
 
 
 # ---------------------------------------------------------------------------
@@ -365,6 +472,24 @@ def fix_typed_params(sql: str) -> str:
     return _sub_code(_EXTRACT, lambda m: f"pg_catalog.extract({m.group(1)},", sql)
 
 
+_OFFSET = re.compile(r"\bOFFSET\b", re.I)
+
+
+def infer_limit(sql: str, rows: int, calls: int) -> str | None:
+    """LIMIT $n 을 실제 값으로 바꾼 쿼리. 플래너는 LIMIT $n 을 "전체의 10%" 로 가정해 순위가 뒤바뀔 수 있다.
+    호출마다 반환 행 수가 똑같았을 때만(rows 가 calls 로 나누어떨어짐) 그 값을 LIMIT 으로 본다.
+    맨 바깥의 LIMIT 하나뿐이고 OFFSET 이 없을 때만 — 그 외에는 None."""
+    code = sqlguard.code_only(sql)
+    found = list(_LIMIT.finditer(code))
+    if len(found) != 1 or _OFFSET.search(code) or calls < 2 or rows < calls or rows % calls:
+        return None
+    m = found[0]
+    if code[:m.start()].count("(") != code[:m.start()].count(")"):
+        return None
+    p = _PARAM.search(code, m.start())
+    return sql[:p.start()] + str(rows // calls) + sql[p.end():]
+
+
 def query_notes(sql: str, rewritten: bool) -> list:
     code = sqlguard.code_only(sql)
     out = []
@@ -389,8 +514,8 @@ class Explainer:
         self.dsn, self.search_path = dsn, search_path
         self.hypopg = sqlguard.quote_ident(hypopg) if hypopg else None
 
-    def run(self, queries: list, ddls: list | None = None) -> tuple:
-        """queries: [{sql, generic}] → ([root...], [가상 인덱스 oid...])"""
+    def run(self, queries: list, ddls: list | None = None, hide: list | None = None) -> tuple:
+        """queries: [{sql, generic}] → ([root...], [가상 인덱스 oid...]). hide: 없는 것으로 칠 기존 인덱스"""
         mark = "__PGT_" + uuid.uuid4().hex
         variables, body = {}, []
         # DSN 에 options= 가 있으면 PGOPTIONS 의 timeout 이 무시되므로 세션에서 다시 지정
@@ -399,8 +524,11 @@ class Explainer:
             if val:
                 variables[f"pgtune_s{i}"] = val
                 body.append(f"SELECT set_config('{name}', :'pgtune_s{i}', true);")
-        if ddls:
+        if ddls or hide:
             body.append(f"SELECT {self.hypopg}.hypopg_reset();")
+        for i, h in enumerate(hide or []):
+            variables[f"pgtune_h{i}"] = h
+            body.append(f"SELECT {self.hypopg}.hypopg_hide_index(:'pgtune_h{i}'::regclass);")
         for i, d in enumerate(ddls or []):
             variables[f"pgtune_d{i}"] = sqlguard.index_ddl(d)
             body += [f"SELECT '{mark}';", f"SELECT indexrelid FROM {self.hypopg}.hypopg_create_index(:'pgtune_d{i}');"]
@@ -409,14 +537,20 @@ class Explainer:
             # 쿼리가 -- 주석으로 끝나도 ';' 가 먹히지 않게 줄바꿈
             body += [f"SELECT '{mark}';",
                      f"EXPLAIN ({opts}VERBOSE, SETTINGS, FORMAT JSON) {sqlguard.single_statement(q['sql'])}\n;"]
-        if ddls:
+        if ddls or hide:
             body += [f"SELECT '{mark}';", f"SELECT {self.hypopg}.hypopg_reset();"]
+        if hide:
+            body.append(f"SELECT {self.hypopg}.hypopg_unhide_all_indexes();")
         out = pgexec.run_psql(self.dsn, pgexec.wrap_tx("\n".join(body), readonly=True), variables)
         parts = out.split(mark)[1:]
         n = len(ddls or [])
         return ([json.loads(p[p.index("["):p.rindex("]") + 1])[0] for p in parts[n:n + len(queries)]],
                 [p.strip() for p in parts[:n]])
 
+    def can_hide(self) -> bool:
+        """hypopg 1.4+ 의 hypopg_hide_index 를 쓸 수 있는지."""
+        return bool(self.hypopg) and pgexec.run_psql(
+            self.dsn, f"SELECT to_regprocedure('{self.hypopg}.hypopg_hide_index(oid)') IS NOT NULL;").strip() == "t"
 
     def index_sizes(self, ddls: list) -> list:
         """가상 인덱스 예상 크기(bytes). 계산할 수 없으면 None."""
@@ -485,8 +619,10 @@ def index_filter_candidates(plan: dict) -> list:
     return out
 
 
-def make_ddl(rel: str, cols) -> str:
-    return f"CREATE INDEX ON {rel} ({', '.join(analyzer._col_sql(c) for c in cols)})"
+def make_ddl(rel: str, cols, include=(), pred: str | None = None) -> str:
+    return (f"CREATE INDEX ON {rel} ({', '.join(analyzer._col_sql(c) for c in cols)})"
+            + (f" INCLUDE ({', '.join(sqlguard.quote_ident(c) for c in include)})" if include else "")
+            + (f" WHERE {pred}" if pred else ""))
 
 
 def _key(col: str) -> tuple:
@@ -512,17 +648,26 @@ SELECT coalesce(json_object_agg(r, t), '{}') FROM (
     'partitioned', c.relkind = 'p',
     'hot_ratio', (SELECT coalesce(sum(s.n_tup_hot_upd)::float8 / nullif(sum(s.n_tup_upd), 0), 0) FROM pg_stat_all_tables s
                   WHERE s.relid = c.oid OR s.relid IN (SELECT relid FROM pg_partition_tree(c.oid))),
+    'columns', (SELECT json_object_agg(a.attname, json_build_object('width', s.avg_width, 'nulls', s.null_frac,
+                  'bool', a.atttypid = 'bool'::regtype,
+                  'vals', CASE WHEN a.atttypid = 'bool'::regtype THEN s.most_common_vals::text END, 'freqs',
+                  CASE WHEN a.atttypid = 'bool'::regtype THEN s.most_common_freqs END))
+                FROM pg_attribute a LEFT JOIN pg_namespace tn ON tn.oid = c.relnamespace
+                LEFT JOIN pg_stats s ON s.schemaname = tn.nspname AND s.tablename = c.relname AND s.attname = a.attname
+                                    AND s.inherited = (c.relkind = 'p')
+                WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped),
     'indexes', (SELECT coalesce(json_agg(json_build_object(
         'name', format('%I.%I', n.nspname, ic.relname), 'valid', i.indisvalid, 'am', am.amname,
-        'plain', i.indpred IS NULL
-                 AND NOT EXISTS (SELECT 1 FROM unnest(i.indclass::oid[]) o JOIN pg_opclass oc ON oc.oid = o WHERE NOT oc.opcdefault)
+        'predicate', pg_get_expr(i.indpred, i.indrelid, true),
+        'plain', NOT EXISTS (SELECT 1 FROM unnest(i.indclass::oid[]) o JOIN pg_opclass oc ON oc.oid = o WHERE NOT oc.opcdefault)
                  AND NOT EXISTS (SELECT 1 FROM generate_series(0, i.indnkeyatts - 1) k
                                  JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[k] AND i.indkey[k] <> 0
                                  WHERE a.attcollation <> i.indcollation[k]),
         'constraint', i.indisunique OR i.indisprimary OR EXISTS (SELECT 1 FROM pg_constraint x WHERE x.conindid = i.indexrelid),
         'keys', ARRAY(SELECT pg_get_indexdef(i.indexrelid, k, true) FROM generate_series(1, i.indnkeyatts) k ORDER BY k),
         'options', ARRAY(SELECT i.indoption[k] FROM generate_series(0, i.indnkeyatts - 1) k ORDER BY k),
-        'include', i.indnatts - i.indnkeyatts)
+        'include', ARRAY(SELECT a.attname FROM generate_series(i.indnkeyatts, i.indnatts - 1) k
+                         JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[k] ORDER BY k))
         ORDER BY ic.relname), '[]')
       FROM pg_index i JOIN pg_class ic ON ic.oid = i.indexrelid JOIN pg_namespace n ON n.oid = ic.relnamespace
       JOIN pg_am am ON am.oid = ic.relam WHERE i.indrelid = c.oid)) AS t
@@ -543,21 +688,39 @@ def _index_keys(ix: dict) -> list:
             for k, o in zip(ix["keys"], ix["options"])]
 
 
-def covered_by(cols, indexes: list) -> str | None:
-    """후보와 같거나 후보를 앞부분으로 가진 기존 인덱스 이름."""
+def _names(cols) -> set:
+    return {analyzer._col_name(c) for c in cols}
+
+
+def _pred_key(pred: str | None) -> str:
+    return re.sub(r"[\s()]+", "", pred or "").lower()
+
+
+def _holds(ix: dict, include) -> bool:
+    """INCLUDE 로 넣으려는 컬럼을 기존 인덱스가 키나 INCLUDE 로 이미 갖고 있는가."""
+    have = {sqlguard.unquote_ident(k) for k in ix["keys"] if _ONE_IDENT.match(k)} | set(ix["include"])
+    return set(include) <= have
+
+
+def covered_by(cols, indexes: list, include=(), pred: str | None = None) -> str | None:
+    """후보와 같거나 후보를 앞부분으로 가진 기존 인덱스 이름. partial 은 조건까지 같아야 한다."""
     want = [_key(c) for c in cols]
     for ix in indexes:
-        if ix["valid"] and ix["am"] == "btree" and ix["plain"] and _is_prefix(want, _index_keys(ix)):
+        if (ix["valid"] and ix["am"] == "btree" and ix["plain"] and _pred_key(ix.get("predicate")) == _pred_key(pred)
+                and _is_prefix(want, _index_keys(ix)) and _holds(ix, include)):
             return ix["name"]
     return None
 
 
-def replaceable(cols, indexes: list) -> list:
+def replaceable(cols, indexes: list, include=(), pred: str | None = None) -> list:
     """후보를 만들면 필요 없어질 수 있는 기존 인덱스 (후보의 앞부분과 같고 제약용이 아닌 것)."""
     want = [_key(c) for c in cols]
+    have = _names(cols) | set(include)
     return [ix["name"] for ix in indexes
-            if ix["valid"] and ix["am"] == "btree" and ix["plain"] and not ix["constraint"] and not ix["include"]
-            and len(ix["keys"]) < len(want) and _is_prefix(_index_keys(ix), want)]
+            if ix["valid"] and ix["am"] == "btree" and ix["plain"] and not ix["constraint"]
+            and set(ix["include"]) <= have and _pred_key(ix.get("predicate")) == _pred_key(pred)
+            and (len(ix["keys"]) < len(want) or (len(ix["keys"]) == len(want) and set(include) - set(ix["include"])))
+            and _is_prefix(_index_keys(ix), want)]
 
 
 def invalid_same(cols, indexes: list) -> list:
@@ -573,26 +736,190 @@ def lift_partitions(queries: list, tables: dict) -> None:
                 c["rel"] = (tables.get(c["rel"]) or {}).get("root") or c["rel"]
 
 
+def _split_and(cond: str) -> list:
+    """최상위 AND 로만 나눈다. 바깥 괄호는 벗긴다."""
+    s = (cond or "").strip()
+    while s.startswith("(") and s.endswith(")"):
+        depth = 0
+        for i, ch in enumerate(s):
+            depth += (ch == "(") - (ch == ")")
+            if depth == 0:
+                break
+        if i != len(s) - 1:
+            break
+        s = s[1:-1].strip()
+    out, depth, start, quote = [], 0, 0, ""
+    i = 0
+    while i < len(s):
+        ch = s[i]
+        if quote:
+            quote = "" if ch == quote else quote
+        elif ch in "'\"":
+            quote = ch
+        elif ch in "()":
+            depth += 1 if ch == "(" else -1
+        elif depth == 0 and s.startswith(" AND ", i):
+            out.append(s[start:i])
+            start = i = i + 5
+            continue
+        i += 1
+    out.append(s[start:])
+    return [s] if len(out) == 1 else [x for p in out for x in _split_and(p)]
+
+
+_NULL_PRED = re.compile(r"^(?:" + sqlguard._IDENT + r"\.)?(" + sqlguard._IDENT + r") IS (NOT )?NULL$")
+_BOOL_PRED = re.compile(r"^(NOT )?(?:" + sqlguard._IDENT + r"\.)?(" + sqlguard._IDENT + r")$")
+
+
+def const_predicates(cond: str, columns: dict) -> list:
+    """값($n) 없이 항상 같은 조건 → [(컬럼, partial 조건, 맞는 행 비율)]. IS [NOT] NULL 과 boolean 컬럼만.
+    통계가 없거나 맞는 행이 절반을 넘으면 partial 로 만들 이유가 없으므로 뺀다."""
+    out = []
+    for part in _split_and(cond):
+        m = _NULL_PRED.match(part)
+        if m:
+            col, neg = sqlguard.unquote_ident(m.group(1)), bool(m.group(2))
+            nulls = (columns.get(col) or {}).get("nulls")
+            sel = None if nulls is None else (1 - nulls if neg else nulls)
+            pred = f"{sqlguard.quote_ident(col)} IS {'NOT ' if neg else ''}NULL"
+        else:
+            m = _BOOL_PRED.match(part)
+            col = sqlguard.unquote_ident(m.group(2)) if m else ""
+            c = columns.get(col) or {}
+            if not c.get("bool"):
+                continue
+            want = "f" if m.group(1) else "t"
+            vals = (c.get("vals") or "{}").strip("{}").split(",")
+            sel = dict(zip(vals, c.get("freqs") or [])).get(want, 0.0) if c.get("freqs") else None
+            pred = f"{'NOT ' if want == 'f' else ''}{sqlguard.quote_ident(col)}"
+        if sel is not None and sel <= PARTIAL_MAX_SEL:
+            out.append((col, pred, sel))
+    return out
+
+
+_SCANS = ("Seq Scan", "Index Scan", "Index Only Scan", "Bitmap Heap Scan")
+
+
+def scan_conditions(plan: dict) -> list:
+    """[(테이블, 노드, 조건들을 AND 로 이은 것)]"""
+    out = []
+    for n in analyzer.walk(plan):
+        rel = analyzer.qual_rel(n)
+        if rel and n.get("Node Type") in _SCANS:
+            conds = [n.get(k) for k in ("Index Cond", "Recheck Cond", "Filter") if n.get(k)]
+            out.append((_full(rel), n, " AND ".join(conds)))
+    return out
+
+
+def _eq_range(cond: str) -> list:
+    refs = analyzer.cond_refs(cond)
+    eq = [c for _, c, op, is_eq in refs if is_eq or op == "="]
+    rng = [c for _, c, op, _ in refs if op in ("<", ">", "<=", ">=") and c not in eq]
+    return list(dict.fromkeys(eq + rng[:1]))
+
+
+def _sort_keys(plan: dict) -> dict:
+    """{스캔 노드 id: 정렬 컬럼} — 한 테이블을 읽어 바로 정렬하는 경우만."""
+    out = {}
+    for n in analyzer.walk(plan):
+        if n.get("Node Type") in ("Sort", "Incremental Sort"):
+            child = (n.get("Plans") or [{}])[0]
+            while child.get("Node Type") in ("Gather", "Gather Merge", "Result") and child.get("Plans"):
+                child = child["Plans"][0]
+            if child.get("Node Type") in _SCANS:
+                out[id(child)] = analyzer.sort_key_columns(n.get("Sort Key", []), child.get("Alias")) or []
+    return out
+
+
+def add_partial_candidates(queries: list, tables: dict) -> None:
+    """조건이 고정된 쿼리(deleted_at IS NULL, active ...)에 partial 인덱스 후보를 더한다.
+    조건 컬럼은 키에서 뺀다 — 그래야 ORDER BY ... LIMIT 이 인덱스 순서를 그대로 쓸 수 있음."""
+    for q in queries:
+        extra, sorts = [], _sort_keys(q["plan"])
+        for rel, node, cond in scan_conditions(q["plan"]):
+            t = tables.get(rel) or {}
+            top = (t.get("root") or rel) if q["generic"] else rel
+            cols_info = (tables.get(top) or t).get("columns") or {}
+            keysets = [c["cols"] for c in q["cands"] if c["rel"] == top] + [_eq_range(cond)]
+            used = {m.get("Index Name") for m in analyzer.walk(node)} - {None}
+            for ix in t.get("indexes", []):      # 지금 타는 인덱스의 partial 판 (정렬을 인덱스가 대신하고 있을 수 있음)
+                if len(used) == 1 and ix["name"].split(".")[-1] == sqlguard.quote_ident(next(iter(used))):
+                    cols = existing_cols(ix) or []
+                    keysets += [cols[:i] for i in range(1, len(cols) + 1)]
+            if sorts.get(id(node)):
+                eq = [c for _, c, op, is_eq in analyzer.cond_refs(cond) if is_eq or op == "="]
+                keysets.append(list(dict.fromkeys(eq + sorts[id(node)])))
+            for col, pred, _ in const_predicates(cond, cols_info):
+                for keys in keysets:
+                    keys = [c for c in keys if analyzer._col_name(c) != col and (
+                        c.startswith("(") or analyzer._col_name(c) in cols_info)] or [col]
+                    item = {"rel": top, "cols": keys, "pred": pred}
+                    if item not in extra:
+                        extra.append(item)
+        q["cands"] += extra
+
+
+_STAR = re.compile(r"(?:\b(?:SELECT|DISTINCT|ALL|RETURNING)|,|\.)\s*\*", re.I)
+
+
+def needed_columns(sql: str, columns: dict) -> list | None:
+    """쿼리 본문에 이름이 나오는 이 테이블의 컬럼. * 가 있으면 None.
+    (실행계획의 Output 은 안 쓰는 컬럼까지 나오는 경우가 있어 쓰지 않음)"""
+    code = sqlguard.code_only(sql)
+    if _STAR.search(code):
+        return None
+    words = {_fold(w) for w in re.findall(sqlguard._IDENT, code)}
+    return [c for c in columns if c in words]
+
+
+def include_for(keys, sqls: list, columns: dict) -> list | None:
+    """keys 인덱스에 더하면 테이블을 안 읽어도 되는 컬럼. 만들 가치가 없으면 None."""
+    need = []
+    for s in sqls:
+        cols = needed_columns(s, columns)
+        if cols is None:
+            return None
+        need += [c for c in cols if c not in need]
+    inc = [c for c in need if c not in _names(k for k in keys if not k.startswith("("))]
+    widths = [(columns[c] or {}).get("width") for c in inc]
+    if not inc or len(inc) > MAX_INCLUDE_COLS or None in widths or sum(widths) > MAX_INCLUDE_WIDTH:
+        return None
+    return inc
+
+
+def existing_cols(ix: dict) -> list | None:
+    """기존 인덱스의 키를 후보 컬럼 표기로. 표기할 수 없는 정렬 옵션이면 None."""
+    out = []
+    for k, o in zip(ix["keys"], ix["options"]):
+        if o not in (0, 3) or (o == 3 and not _ONE_IDENT.match(k)):
+            return None
+        out.append(f"({k})" if not _ONE_IDENT.match(k) else sqlguard.unquote_ident(k) + (" DESC" if o == 3 else ""))
+    return out
+
+
 def pool_candidates(queries: list) -> list:
     """쿼리별 후보를 모은다. 한 후보가 다른 후보의 컬럼을 전부 포함하면 그 컬럼을 앞으로 옮긴 변형도 추가
     → (a, b) 와 (b) 가 있으면 (b, a) 하나로 둘 다 되는지 비교할 수 있음. 판단은 hypopg cost 로 한다."""
     pool = {}
     for q in queries:
         for c in q["cands"]:
-            k = (c["rel"], tuple(c["cols"]))
+            k = (c["rel"], tuple(c["cols"]), c.get("pred"))
             if k not in pool:
-                pool[k] = {"rel": c["rel"], "cols": list(c["cols"]), "derived": False, "sources": []}
+                # partial 후보는 도구가 더해 본 것이라 탈락해도 목록에 남기지 않는다(derived)
+                pool[k] = {"rel": c["rel"], "cols": list(c["cols"]), "pred": c.get("pred"),
+                           "derived": bool(c.get("pred")), "sources": []}
             pool[k]["sources"].append(q)
-    for (rel, a) in list(pool):
-        for (rel2, b) in list(pool):
-            if rel == rel2 and len(b) < len(a) and set(b) < set(a) and a[:len(b)] != b:
+    for (rel, a, pred) in list(pool):
+        for (rel2, b, pred2) in list(pool):
+            if rel == rel2 and pred == pred2 and len(b) < len(a) and set(b) < set(a) and a[:len(b)] != b:
                 cols = b + tuple(c for c in a if c not in b)
-                if (rel, cols) not in pool:
-                    pool[(rel, cols)] = {"rel": rel, "cols": list(cols), "derived": True,
-                                         "sources": pool[(rel, a)]["sources"] + pool[(rel, b)]["sources"]}
+                if (rel, cols, pred) not in pool:
+                    pool[(rel, cols, pred)] = {"rel": rel, "cols": list(cols), "pred": pred, "derived": True,
+                                               "sources": pool[(rel, a, pred)]["sources"] + pool[(rel, b, pred)]["sources"]}
     out = list(pool.values())
     for c in out:
-        c["ddl"] = make_ddl(c["rel"], c["cols"])
+        c["include"] = []
+        c["ddl"] = make_ddl(c["rel"], c["cols"], pred=c["pred"])
         c["weight"] = sum({id(q): q["total_ms"] for q in c["sources"]}.values())
     return sorted(out, key=lambda c: (-c["weight"], c["derived"], c["ddl"]))
 
@@ -618,6 +945,8 @@ def _absorbed(c: dict, others: list) -> bool:
     """c 가 다른 인덱스의 앞부분인가 — (a, b) 를 만들면 (a) 는 따로 만들지 않는다 (기존 인덱스와 비교할 때와 같은 기준)."""
     k = [_key(x) for x in c["cols"]]
     return any(o is not c and o.get("rel") == c.get("rel") and len(o["cols"]) > len(k)
+               and (not o.get("pred") or o.get("pred") == c.get("pred"))
+               and set(c.get("include") or ()) <= _names(o["cols"]) | set(o.get("include") or ())
                and _is_prefix(k, [_key(x) for x in o["cols"]]) for o in others)
 
 
@@ -667,6 +996,30 @@ def prune(chosen: list, base: dict, cost_with) -> list:
     return keep
 
 
+def refine_include(chosen: list, existing: list, base: dict, weight: dict, cost_with, variants) -> list:
+    """INCLUDE 로 테이블 읽기를 없애면 원래 cost 의 5% 이상(그리고 MIN_INCLUDE_COST 이상) 더 줄어드는지 확인.
+    chosen: 추천 후보들, existing: 지금 쓰이는 기존 인덱스(후보 형태), variants(c) → INCLUDE 를 붙인 후보들."""
+    cur = cost_with(chosen)
+    while cur is not None:
+        best = None
+        for c in chosen + existing:
+            for v in variants(c):
+                trial = [v if x is c else x for x in chosen] if any(x is c for x in chosen) else chosen + [v]
+                cost = cost_with(trial)
+                if cost is None:
+                    continue
+                score = sum(weight[q] * (cur[q] - cost[q]) / base[q] for q in base if base[q] > 0
+                            and cur[q] - cost[q] >= max(MIN_GAIN * base[q], MIN_INCLUDE_COST))
+                worse = any(cost[q] - cur[q] >= MIN_GAIN * base[q] for q in base if base[q] > 0)
+                if score > 0 and not worse and (best is None or score > best[0]):
+                    best = (score, trial, cost, c)
+        if best is None:
+            return chosen
+        _, chosen, cur, done = best
+        existing = [e for e in existing if e is not done]
+    return chosen
+
+
 def merge_static(cands: list) -> list:
     """hypopg 가 없을 때: 다른 후보의 앞부분인 후보만 합친다 (효과는 검증하지 못함)."""
     cands = [c for c in cands if not c["derived"]]
@@ -699,16 +1052,22 @@ def _diagnose(dsn: str, ex: Explainer, rows: list, ver: int) -> tuple:
                 continue
             sql = sqlguard.single_statement(r["query"])
             fixed = fix_typed_params(sql) if generic else sql
-            q = {"sql": fixed, "generic": generic}
+            notes = query_notes(r["query"], fixed != sql)
+            limited = infer_limit(fixed, r["rows"], r["calls"]) if "limit_param" in notes else None
+            if limited:
+                fixed = limited
+                notes[notes.index("limit_param")] = "limit_inferred"
+            q = {"sql": fixed, "generic": generic and has_params(fixed)}
             root = ex.run([q])[0][0]
         except (RuntimeError, ValueError) as e:
             skipped.append((r,) + _skip_reason(r, e))
             continue
-        res = analyzer.analyze_plan(root, dsn=dsn, generic=generic)
+        res = analyzer.analyze_plan(root, dsn=dsn, generic=q["generic"])
+        q["param"] = generic          # LIMIT 만 $n 이었으면 지금은 값이 다 있지만 원래는 $n 쿼리
         extra = index_filter_candidates(root["Plan"])
         if extra:      # 카탈로그에 없는 컬럼(파싱 오인) 제거
             extra = analyzer.validate_candidates(extra, analyzer.catalog_columns(dsn, res["relations"]))
-        r.update(q, res=res, plan=root["Plan"], cost=verifier.top_cost(root["Plan"]), notes=query_notes(r["query"], fixed != sql),
+        r.update(q, res=res, plan=root["Plan"], cost=verifier.top_cost(root["Plan"]), notes=notes,
                  rels=[_full(x) for x in res["relations"]],
                  cands=[{"rel": _full(c["relation"]), "cols": c["columns"]} for c in res["index_candidates"]]
                  + [{"rel": _full(c.relation), "cols": c.columns} for c in extra])
@@ -716,14 +1075,56 @@ def _diagnose(dsn: str, ex: Explainer, rows: list, ver: int) -> tuple:
     return ok, skipped
 
 
+def _with_include(keep: list, queries: list, tables: dict, base: dict, weight: dict, cost_with) -> list:
+    def root(rel):
+        return (tables.get(rel) or {}).get("root") or rel
+
+    def variants(c):
+        """c 에 INCLUDE 를 붙인 후보: 쿼리 하나씩, 그리고 c 를 쓸 만한 쿼리 전부를 합친 것."""
+        t = tables.get(c["rel"]) or {}
+        if c.get("include"):
+            return []
+        sqls = [q["sql"] for q in c["sources"]]
+        sets = []
+        for s in [[x] for x in sqls] + ([sqls] if len(sqls) > 1 else []):
+            inc = include_for(c["cols"], s, t.get("columns") or {})
+            if inc and inc not in sets and not covered_by(c["cols"], t.get("indexes", []), inc, c.get("pred")):
+                sets.append(inc)
+        return [dict(c, include=i, ddl=make_ddl(c["rel"], c["cols"], i, c.get("pred")), derived=True) for i in sets]
+
+    existing = {}
+    for q in queries:
+        for rel, n, _ in scan_conditions(q["plan"]):
+            names = {m.get("Index Name") for m in analyzer.walk(n)} - {None}
+            if n["Node Type"] not in ("Index Scan", "Bitmap Heap Scan") or len(names) != 1:
+                continue
+            for ix in (tables.get(rel) or {}).get("indexes", []):
+                cols = existing_cols(ix)
+                if (ix["name"].split(".")[-1] == sqlguard.quote_ident(next(iter(names))) and cols and ix["plain"]
+                        and ix["am"] == "btree" and not ix["predicate"] and root(rel) == rel):
+                    e = existing.setdefault(ix["name"], {"rel": rel, "cols": cols, "pred": None, "include": [],
+                                                         "derived": True, "sources": []})
+                    e["sources"].append(q)
+    for c in keep:      # 이 인덱스가 만들어진 이유와 상관없이 같은 테이블의 쿼리도 INCLUDE 대상으로 본다
+        c["sources"] = c["sources"] + [q for q in queries if q not in c["sources"]
+                                       and c["rel"] in {root(r) for r in q["rels"]} | set(q["rels"])]
+
+    def cost(cs):
+        try:
+            return cost_with(cs)
+        except (RuntimeError, ValueError):
+            return None
+    return refine_include(keep, list(existing.values()), base, weight, cost, variants)
+
+
 def _recommend(ex: Explainer, queries: list, tables: dict) -> tuple:
-    """(추천 목록, 제외된 후보 목록)"""
+    """(추천 목록, 제외된 후보 목록, 비교용 cost 함수)"""
     def root(rel):
         return (tables.get(rel) or {}).get("root") or rel
 
     excluded, cands, per_table = [], [], {}
     for c in pool_candidates(queries):
-        by = covered_by(c["cols"], (tables.get(c["rel"]) or {}).get("indexes", []))
+        by = covered_by(c["cols"], (tables.get(c["rel"]) or {}).get("indexes", []), pred=c["pred"])
         if by:
             if not c["derived"]:
                 excluded.append({"ddl": c["ddl"], "reason": "existing_index", "detail": f"기존 인덱스 {by} 와 겹침"})
@@ -737,7 +1138,7 @@ def _recommend(ex: Explainer, queries: list, tables: dict) -> tuple:
             continue
         cands.append(c)
     if not ex.hypopg:
-        return [{"cand": c, "gains": None, "saved": None} for c in merge_static(cands)], excluded
+        return [{"cand": c, "gains": None, "saved": None} for c in merge_static(cands)], excluded, None
 
     by_id = {q["queryid"]: q for q in queries}
     touch = {q["queryid"]: {root(r) for r in q["rels"]} for q in queries}
@@ -757,13 +1158,19 @@ def _recommend(ex: Explainer, queries: list, tables: dict) -> tuple:
         plans = {i: r["Plan"] for i, r in zip(c["qids"], roots)}
         return ({i: verifier.top_cost(p) for i, p in plans.items()}, {i: _uses(p, oids[-1]) for i, p in plans.items()})
 
-    def cost_with(cs):
-        roots, _ = ex.run([by_id[i] for i in base], [x["ddl"] for x in cs])
+    def cost_with(cs, hide=None):
+        roots, _ = ex.run([by_id[i] for i in base], [x["ddl"] for x in cs], hide)
         return {i: verifier.top_cost(r["Plan"]) for i, r in zip(base, roots)}
 
     chosen = select_indexes(cands, base, weight, evaluate)
     keep = prune(chosen, base, cost_with)
-    if len(keep) < len(chosen):
+    final = _with_include(keep, queries, tables, base, weight, cost_with)
+    if final != keep or len(keep) < len(chosen):
+        for c in final:
+            c["table"] = root(c["rel"])
+            c["qids"] = [i for i in by_id if c["table"] in touch[i]]
+            c["related"] = {c["table"]}.union(*(touch[i] for i in c["qids"])) if c["qids"] else {c["table"]}
+        keep = final
         chosen = select_indexes(keep, base, weight, evaluate)     # 줄어든 구성으로 쿼리별 효과 다시 계산
     if chosen:
         for i, cost in cost_with([p["cand"] for p in chosen]).items():
@@ -781,7 +1188,7 @@ def _recommend(ex: Explainer, queries: list, tables: dict) -> tuple:
                              "detail": "플래너가 쓰지 않거나, 추천 인덱스가 있으면 추가 효과가 5% 미만"})
     for p, size in zip(chosen, ex.index_sizes([p["cand"]["ddl"] for p in chosen])):
         p["size"] = size
-    return chosen, excluded
+    return chosen, excluded, cost_with
 
 
 def run(dsn: str, db: str | None = None, top: int = 20, sort: str = "total", min_calls: int = 10,
@@ -798,12 +1205,16 @@ def run(dsn: str, db: str | None = None, top: int = 20, sort: str = "total", min
     missing = {c["rel"] for q in ok for c in q["cands"]} - set(tables)
     tables.update(fetch_tables(tdsn, sorted(missing)))
     find_skew(tdsn, ok, tables)
-    recs, excluded = _recommend(ex, ok, tables)
-    writes = fetch_writes(dsn, tdsn, target, search_path) if recs else {}
+    add_partial_candidates(ok, tables)
+    recs, excluded, cost_with = _recommend(ex, ok, tables)
+    chosen = [p["cand"] for p in recs]
+    if hypo:
+        suggest_rare_partial(ex, ok, chosen, tables)
+    writes = fetch_writes(dsn, tdsn, target, search_path) if ok else {}
     for p in recs:
         t = tables.get(p["cand"]["rel"]) or {}
         # 파티션 1개에만 거는 인덱스도 테이블 전체 쓰기로 계산 (부담을 크게 잡는 쪽)
-        p["write_rows"] = index_write_rows(p["cand"]["cols"], writes.get(t.get("root"), []), t.get("hot_ratio") or 0)
+        p["write_rows"] = index_write_rows(p["cand"]["cols"] + p["cand"].get("include", []), writes.get(t.get("root"), []), t.get("hot_ratio") or 0)
         p["write_ms"] = p["write_rows"] * write_cost_us / 1000
         p["net"] = None if p["saved"] is None else p["saved"] - p["write_ms"]
     if hypo:
@@ -821,7 +1232,8 @@ def run(dsn: str, db: str | None = None, top: int = 20, sort: str = "total", min
         for i in ids:
             helps.setdefault(i, []).append(n)
         indexes.append({
-            "priority": n, "table": c["rel"], "columns": c["cols"], "ddl": c["ddl"] + ";",
+            "priority": n, "table": c["rel"], "columns": c["cols"], "include": c.get("include", []),
+            "predicate": c.get("pred"), "ddl": c["ddl"] + ";",
             # 파티션 부모 테이블에는 CONCURRENTLY 를 쓸 수 없음
             "ddl_concurrently": None if t.get("partitioned")
             else c["ddl"].replace("CREATE INDEX ON", "CREATE INDEX CONCURRENTLY ON", 1) + ";",
@@ -839,9 +1251,12 @@ def run(dsn: str, db: str | None = None, top: int = 20, sort: str = "total", min
                          "improvement_pct": round(p["gains"][i] * 100, 1) if p["gains"] is not None else None,
                          "estimated_saved_ms": round(p["gains"][i] * by[i]["total_ms"], 1)
                          if p["gains"] is not None else None} for i in ids],
-            "replaces_existing": replaceable(c["cols"], t.get("indexes", [])),
+            "replaces_existing": replaceable(c["cols"], t.get("indexes", []), c.get("include", []), c.get("pred")),
             "invalid_existing": invalid_same(c["cols"], t.get("indexes", [])),
         })
+
+    cleanup = plan_cleanup(tdsn, ex, indexes, chosen, cost_with, {q["queryid"]: q["cost"] for q in ok}, tables,
+                           writes, write_cost_us) if ok else {"items": [], "stats_since": None, "ha": False}
 
     def stat(r):
         return {"queryid": r["queryid"], "rank": r["rank"], "query": r["query"], "calls": r["calls"],
@@ -865,7 +1280,8 @@ def run(dsn: str, db: str | None = None, top: int = 20, sort: str = "total", min
             "hidden_statements": data["hidden"], "system_queries_excluded": data["system"],
             "hypopg": bool(hypo)},
         "indexes": indexes,
-        "queries": [dict(stat(q), plan_type="generic" if q["generic"] else "literal",
+        "cleanup": cleanup,
+        "queries": [dict(stat(q), plan_type="generic" if q["param"] else "literal",
                          cost=q["cost"], cost_after=q.get("cost_after", q["cost"] if hypo else None),
                          tables=q["rels"], findings=q["res"]["findings"], index_priorities=helps.get(q["queryid"], []),
                          skew=q["skew"], notes=[{"code": n, "message": NOTES[n]} for n in q["notes"]]) for q in ok],
@@ -929,6 +1345,8 @@ def format_report(r: dict) -> str:
             if x["estimated_net_ms"] <= 0:
                 L.append("      ⚠ 쓰기 부담이 조회 절감보다 큼 — 만들기 전에 꼭 필요한지 검토"
                          + (" (아래 기존 인덱스를 대신하면 늘어나는 부담은 대부분 상쇄됨)" if x["replaces_existing"] else ""))
+            if x["estimated_saved_pct"] < 1:
+                L.append("      효과가 작음 — 전체의 1% 미만이라 급하지 않음")
             L.append("      예상 크기 " + (f"최대 약 {_size(x['estimated_size_bytes'])}" if x["estimated_size_bytes"] is not None
                                        else "알 수 없음") + f", 이 테이블의 기존 인덱스 {x['existing_index_count']}개")
         else:
@@ -941,6 +1359,24 @@ def format_report(r: dict) -> str:
             L.append("      파티션 부모 테이블 — CONCURRENTLY 불가. 운영 중이면 파티션별로 먼저 만들고 ATTACH")
     if any(x["ddl_concurrently"] for x in r["indexes"]):
         L.append("  ※ 운영 중에는 CREATE INDEX CONCURRENTLY 사용. pgtune 은 추천만 하고 실행하지 않음")
+
+    if r["cleanup"]["items"]:
+        L += ["", f"=== 기존 인덱스 정리 후보 (사용 통계 시작 {r['cleanup']['stats_since'] or '불명'}) ==="]
+        for x in r["cleanup"]["items"]:
+            by = f" ({x['covered_by']})" if x["covered_by"] else ""
+            L.append(f"  - {x['ddl']}")
+            L.append(f"      {', '.join(CLEANUP_LABEL[c] for c in x['reasons'])}{by} / {_size(x['size_bytes'])}, "
+                     f"사용 {x['idx_scan']:,}회"
+                     + (f", 줄어드는 쓰기 부담 {_dur(x['estimated_write_saved_ms'])}" if x["write_rows"] else ""))
+            L.append(f"      정의: {x['definition']}")
+            if not x["workload_checked"] and x["reasons"] != ["invalid"]:
+                L.append("      ⚠ 진단한 쿼리에 영향이 없는지 확인하지 못함 (hypopg 1.4 이상 필요)")
+        L.append("  ※ 추천 인덱스를 먼저 만들고 확인한 뒤 지울 것. 진단한 쿼리 기준이라 월말 배치 등 목록에 없는 쿼리는 따로 확인")
+        if s["skipped"]:
+            L.append(f"  ⚠ 건너뛴 쿼리 {s['skipped']}개가 이 인덱스를 쓰는지는 확인하지 못함 — 사용 횟수를 함께 볼 것")
+        L.append("  ※ 진단한 쿼리의 테이블만 봄. DB 전체는 pgtune.py index-check")
+        if r["cleanup"]["ha"]:
+            L.append("  ⚠ HA 구성 — 사용 횟수는 이 노드 기준. 모든 노드에서 확인하기 전에는 지우지 말 것")
 
     L += ["", "=== 쿼리별 진단 ==="]
     for q in r["queries"]:
@@ -956,7 +1392,13 @@ def format_report(r: dict) -> str:
         if q["index_priorities"]:
             L.append("    → 추천 인덱스 " + ", ".join(f"{n}번" for n in q["index_priorities"])
                      + (f" 적용 시 cost {q['cost']:,.0f} → {q['cost_after']:,.0f}" if q["cost_after"] is not None else ""))
-        L += [f"    ※ {n['message']}" for n in q["skew"] + q["notes"]]
+        for n in q["skew"] + q["notes"]:
+            L.append(f"    ※ {n['message']}")
+            p = n.get("partial_index")
+            if p:
+                L.append(f"      드문 값만 담는 인덱스 (점수 미포함): {p['ddl_template']}")
+                L.append(f"      가장 드문 값으로 확인하니 cost {p['cost_before']:,.0f} → {p['cost_after']:,.0f}"
+                         + (f", 최대 약 {_size(p['estimated_size_bytes'])}" if p["estimated_size_bytes"] is not None else ""))
     if not r["queries"]:
         L.append("  진단한 쿼리 없음")
 
