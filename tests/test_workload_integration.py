@@ -5,7 +5,7 @@
 
   PGTUNE_TEST_DSN 필요. 대상 서버는 shared_preload_libraries 에 pg_stat_statements 가 있어야 함.
   pgtune_wl DB 를 만들고 끝나면 지운다.
-  버전별로 결과가 다른 것($1 진단, skip scan, IN 목록)은 건너뛰지 않고 그 버전의 기대값을 검사한다.
+  버전별로 결과가 다른 것(skip scan, IN 목록)은 버전별로 나눠 검사한다.
 """
 import json
 import os
@@ -92,7 +92,6 @@ class WorkloadTest(unittest.TestCase):
         pgexec.run_psql(cls.dsn, "".join("SET search_path = app;" * (n == "no_schema") + f"{s};\n" * k +
                                          "RESET search_path;\n" * (n == "no_schema") for n, s, k in WORK))
         cls.ver = workload.server_info(cls.dsn)["num"]
-        cls.generic = cls.ver >= 160000
         cls.before = cls.snapshot()
         cls.r = workload.run(cls.dsn, top=50, min_calls=2)
 
@@ -143,6 +142,16 @@ class WorkloadTest(unittest.TestCase):
         keys |= {k for q in r["queries"] for s in q["skew"] for k in s["partial_index"] or {}}
         keys |= {k for x in r["indexes"] for q in x["queries"] for k in q}
         self.assertEqual([k for k in sorted(keys) if f"`{k}`" not in doc], [])     # 문서에 없는 필드
+
+    def test_own_statements_do_not_pile_up(self):
+        """반복 실행해도 pg_stat_statements 항목이 늘지 않아야 함 — 실제 쿼리 통계를 밀어내지 않게."""
+        count = "SELECT count(*) FROM ext.pg_stat_statements;"
+        workload.run(self.dsn, top=50, min_calls=2)
+        a = int(pgexec.run_psql(self.dsn, count))
+        workload.run(self.dsn, top=50, min_calls=2)
+        self.assertLessEqual(int(pgexec.run_psql(self.dsn, count)) - a, 2)
+        self.assertEqual(int(pgexec.run_psql(
+            self.dsn, "SELECT count(*) FROM ext.pg_stat_statements WHERE query ~* '^explain .*secretval';")), 0)
 
     def test_sort_and_top(self):
         r = workload.run(self.dsn, top=1, min_calls=2, sort="calls")
@@ -203,13 +212,6 @@ class WorkloadTest(unittest.TestCase):
 
     # --- 버전별 기대값 --------------------------------------------------------
     def test_params(self):
-        if not self.generic:                                 # PG15 이하: 건너뛰고 이유 표시
-            self.assertTrue(self.r["skipped"])
-            self.assertEqual({q["reason"] for q in self.r["skipped"]}, {"generic_plan_unsupported"})
-            self.assertIn("PG16", self.r["skipped"][0]["message"])
-            self.assertEqual({q["plan_type"] for q in self.r["queries"]}, {"literal"})
-            self.assertNotIn("generic_plan", [x["code"] for x in self.r["limits"]])
-            return
         self.assertEqual(self.find('"Region" = $1')["plan_type"], "generic")
         self.assertIn("generic_plan", [x["code"] for x in self.r["limits"]])
         self.assertIn("rewritten", [n["code"] for n in self.find("date $1")["notes"]])
@@ -220,16 +222,11 @@ class WorkloadTest(unittest.TestCase):
 
     def test_search_path_option(self):
         r = workload.run(self.dsn, top=50, min_calls=2, search_path="app")
-        m = [q for q in r["queries" if self.generic else "skipped"] if "FROM orders WHERE amt" in q["query"]]
+        m = [q for q in r["queries"] if "FROM orders WHERE amt" in q["query"]]
         self.assertEqual(len(m), 1)
-        if self.generic:
-            self.assertEqual(m[0]["tables"], ["app.orders"])
+        self.assertEqual(m[0]["tables"], ["app.orders"])
 
     def test_merge(self):
-        if not self.generic:
-            # 값이 없는 쿼리(amt IS NULL)만 진단되므로 그 후보 하나만 나옴
-            self.assertEqual(self.ddls(False), ["CREATE INDEX ON app.orders (amt);"])
-            return
         on_amt = [x for x in self.r["indexes"] if x["table"] == "app.orders" and "amt" in x["columns"]]
         both = [x for x in on_amt if set(x["columns"]) == {"Region", "amt"}]
         self.assertEqual(len(both), 1)                       # ("Region" = ?, amt = ?) 와 amt 단독이 하나로 묶임
@@ -240,8 +237,6 @@ class WorkloadTest(unittest.TestCase):
         self.assertEqual(upd["index_priorities"], [both[0]["priority"]])
 
     def test_partition(self):
-        if not self.generic:
-            return
         msg = " ".join(f["message"] for f in self.find("FROM app.p WHERE d = ")["findings"])
         self.assertNotIn("프루닝 실패", msg)
         part = [x for x in self.r["indexes"] if x["table"].startswith("app.p")]
@@ -255,8 +250,6 @@ class WorkloadTest(unittest.TestCase):
         self.assertEqual({tuple(x["set_cols"]) for x in w["app.orders"] if x["kind"] == "UPDATE"}, {("note",)})
         pgexec.run_psql(self.dsn, "SET search_path = app; INSERT INTO p1 VALUES (1, '2024-03-03', 1);")
         self.assertEqual(sum(x["rows"] for x in workload.fetch_writes(self.dsn, self.dsn, DB, "app")["app.p"]), 10001)
-        if not self.generic:
-            return
         x = [x for x in self.r["indexes"] if x["table"] == "app.p" and x["columns"] == ["d", "v"]][0]
         self.assertEqual((x["write_rows"], x["estimated_write_ms"]), (10000, 100.0))
         self.assertAlmostEqual(x["estimated_net_ms"], x["estimated_saved_ms"] - 100, delta=0.2)
@@ -269,9 +262,6 @@ class WorkloadTest(unittest.TestCase):
             self.assertEqual(x["existing_index_count"], {"app.orders": 3, "app.jobs": 4}.get(x["table"], 0))
 
     def test_skew(self):
-        if not self.generic:
-            self.assertEqual([q["skew"] for q in self.r["queries"] if q["skew"]], [])
-            return
         s = self.find("status = $1")["skew"]
         self.assertEqual([(x["table"], x["column"], x["kind"]) for x in s], [("app.orders", "status", "rare")])
         self.assertAlmostEqual(s[0]["assumed_pct"], 50, delta=1)
@@ -289,26 +279,20 @@ class WorkloadTest(unittest.TestCase):
         self.assertLess(x[0]["estimated_size_bytes"], 200 * 1024)
 
     def test_limit_inferred(self):
-        if self.generic:
-            q = self.find("ORDER BY note LIMIT")
-            self.assertEqual([n["code"] for n in q["notes"]], ["limit_inferred"])
-            self.assertEqual(q["plan_type"], "generic")
+        q = self.find("ORDER BY note LIMIT")
+        self.assertEqual([n["code"] for n in q["notes"]], ["limit_inferred"])
+        self.assertEqual(q["plan_type"], "generic")
 
     def test_include(self):
         inc = [(x["columns"], x["include"]) for x in self.jobs() if x["include"]]
-        if self.generic:
-            self.assertEqual(len(inc), 1, self.ddls())
-            self.assertEqual((inc[0][0][0], inc[0][1]), ("kind", ["amt"]))
-            # PK 로 1행 찾는 쿼리에는 INCLUDE 를 권하지 않음
-            self.assertEqual(self.find("FROM app.jobs WHERE id = $1")["index_priorities"], [])
-        else:
-            self.assertEqual(inc, [])
+        self.assertEqual(len(inc), 1, self.ddls())
+        self.assertEqual((inc[0][0][0], inc[0][1]), ("kind", ["amt"]))
+        # PK 로 1행 찾는 쿼리에는 INCLUDE 를 권하지 않음
+        self.assertEqual(self.find("FROM app.jobs WHERE id = $1")["index_priorities"], [])
 
     def test_rare_value_partial(self):
         out = json.dumps(self.r, ensure_ascii=False) + workload.format_report(self.r)
         self.assertNotIn("SECRETVAL", out)                   # 실제 값은 어디에도 나오면 안 됨
-        if not self.generic:
-            return
         p = self.find("st = $1")["skew"][0]["partial_index"]
         self.assertIn("WHERE st = '<드문 값>'", p["ddl_template"])
         self.assertLess(p["cost_after"], p["cost_before"] * 0.2)
@@ -321,8 +305,7 @@ class WorkloadTest(unittest.TestCase):
         self.assertNotIn("app.jobs_pkey", c)
         for x in c.values():
             self.assertTrue(x["ddl"].startswith("DROP INDEX CONCURRENTLY app."))
-        if self.generic:
-            self.assertIn("app.orders_ref", c)
+        self.assertIn("app.orders_ref", c)
 
     def test_cleanup_keeps_index_in_use(self):
         """숨기면 진단한 쿼리가 나빠지는 인덱스는 통계가 0 이어도 지우라고 하지 않는다."""
@@ -330,10 +313,7 @@ class WorkloadTest(unittest.TestCase):
         pgexec.run_psql(self.dsn, "SELECT pg_stat_reset();")           # 쿼리 기록은 남고 사용 횟수만 0
         r = workload.run(self.dsn, top=50, min_calls=2)
         names = [x["index"] for x in r["cleanup"]["items"]]
-        if self.generic:
-            self.assertNotIn("app.jobs_nouse", names)
-        else:
-            self.assertIn("app.jobs_nouse", names)           # 쓰는 쿼리를 진단하지 못했으므로 통계대로
+        self.assertNotIn("app.jobs_nouse", names)
 
     def test_in_list_squashed(self):
         if self.ver >= 180000:                               # PG18: IN 목록이 $1 /*, ... */ 로 합쳐짐
@@ -344,8 +324,6 @@ class WorkloadTest(unittest.TestCase):
 
     def test_skip_scan(self):
         """(grp, amt) 가 있을 때 amt 단독 인덱스의 추가 효과: PG18 은 skip scan 으로 5% 미만 → 따로 추천 안 함."""
-        if not self.generic:
-            return
         ex = workload.Explainer(self.dsn, hypopg="ext")
         q = [{"sql": "SELECT * FROM app.orders WHERE amt = $1", "generic": True}]
         wide, one = "CREATE INDEX ON app.orders (grp, amt)", "CREATE INDEX ON app.orders (amt)"

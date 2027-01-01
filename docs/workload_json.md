@@ -129,7 +129,7 @@
 
 | 위치 | 코드 |
 |---|---|
-| `skipped[].reason` | `generic_plan_unsupported` (PG15 이하의 $n 쿼리), `explain_failed`, `guard_rejected` (한 문장이 아니거나 해석 불가) |
+| `skipped[].reason` | `explain_failed`, `guard_rejected` (한 문장이 아니거나 해석 불가) |
 | `limits[].code` | `generic_plan`, `estimate_only`, `write_cost` |
 | `queries[].notes[].code` | `in_list_squashed`, `limit_param`, `limit_inferred`, `like_param`, `rewritten` |
 | `excluded_candidates[].reason` | `existing_index`, `merged`, `no_gain`, `too_many`, `error` |

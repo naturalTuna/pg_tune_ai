@@ -115,8 +115,9 @@ def snapshot(dsn: str, db: str | None = None, top: int = 100, sort: str = "total
             if sqlguard.first_keyword(sql) not in workload._TARGET:
                 raise sqlguard.SqlGuardError("SELECT / INSERT / UPDATE / DELETE / MERGE 가 아님")
             if workload.has_params(sql):
-                sql = workload.fix_typed_params(sql)
+                sql = workload.fix_typed_params(sql, info["num"])
                 sql = workload.infer_limit(sql, r.get("rows") or 0, r.get("calls") or 0) or sql
+                sql = workload.compact_params(sql)
             root = ex.run([{"sql": sql, "generic": False, "prepare": workload.max_param(sql)}])[0][0]
             item["plan"] = root["Plan"]
             rels |= {workload._full(analyzer.qual_rel(n)) for n in analyzer.walk(root["Plan"]) if analyzer.qual_rel(n)}

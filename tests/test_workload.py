@@ -27,6 +27,9 @@ class TextTest(unittest.TestCase):
         ):
             self.assertEqual(w.fix_typed_params(src), want)
 
+    def test_extract_on_pg13(self):
+        self.assertEqual(w.fix_typed_params("extract($1 FROM d)", 130023), "pg_catalog.date_part($1, d)")
+
     def test_fix_leaves_others(self):
         for s in ("a = $1", "$1::date", "o.date = $1", "x AND $1", "'date $1' = a", "LIMIT $1", "a IN ($1)",
                   '"date" = $1', "update_date $1"):
@@ -35,6 +38,24 @@ class TextTest(unittest.TestCase):
     def test_notes(self):
         self.assertEqual(w.query_notes("SELECT 1 FROM t WHERE a IN ($1 /*, ... */) AND b LIKE $2 LIMIT $3", False),
                          ["in_list_squashed", "limit_param", "like_param"])
+
+    def test_compact_params(self):
+        self.assertEqual(w.compact_params("a=$3 AND b=$1 AND c=$3 AND d='$9'"), "a=$2 AND b=$1 AND c=$2 AND d='$9'")
+
+    def test_supported_versions(self):
+        import json
+        import re
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(root, "manifest.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["requires"]["pg"], {"min": w.PG_MIN, "max": w.PG_MAX})
+        with open(os.path.join(root, ".github", "workflows", "test.yml"), encoding="utf-8") as f:
+            ci = re.search(r"^ +pg: \[([^\]]+)\]", f.read(), re.M).group(1)
+        self.assertEqual(sorted(int(x) for x in re.findall(r"\d+", ci)), list(range(w.PG_MIN, w.PG_MAX + 1)))
+        self.assertIsNone(w.check_version(130000))
+        self.assertIsNone(w.check_version(190002))
+        self.assertIn("20", w.check_version(200000))
+        with self.assertRaises(RuntimeError):
+            w.check_version(120022)
 
     def test_infer_limit(self):
         f = w.infer_limit

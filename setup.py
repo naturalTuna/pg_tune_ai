@@ -4,7 +4,7 @@ from setuptools import setup
 
 setup(
     name="pgtune",
-    version="0.7.0",
+    version="0.8.0",
     description="규칙엔진 기반 PostgreSQL 쿼리 튜닝 도구",
     python_requires=">=3.7",
     author="naturalTuna",
