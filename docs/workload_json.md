@@ -18,7 +18,7 @@
 | `database` | string | 진단한 DB |
 | `server_version` / `server_version_num` | string / int | 예: `"18.7"` / `180007` |
 | `stats_since` | string \| null | pg_stat_statements 집계 시작 (PG13 은 null) |
-| `options` | object | 실행 옵션 `top`, `sort`, `min_calls`, `search_path` |
+| `options` | object | 실행 옵션 `top`, `sort`, `min_calls`, `search_path`, `write_cost_us` |
 | `summary` | object | 아래 |
 | `indexes` | array | 추천 인덱스, 우선순위 순 |
 | `queries` | array | 진단한 쿼리 |
@@ -41,13 +41,18 @@
 
 | 필드 | 형 | 내용 |
 |---|---|---|
-| `priority` | int | 1 부터. 추정 절감 시간이 큰 순 |
+| `priority` | int | 1 부터. `estimated_net_ms` 가 큰 순 (미검증이면 관련 쿼리의 총 실행시간 순) |
 | `table` / `columns` | string / array | 예: `"app.orders"` / `["cust_id", "created_at DESC"]` |
 | `ddl` | string | `CREATE INDEX ...;` |
 | `ddl_concurrently` | string \| null | 운영용 DDL. 파티션 부모 테이블은 null |
 | `verified` | bool | hypopg 로 플래너가 쓰는 것을 확인했는지 |
 | `estimated_saved_ms` | number \| null | Σ(총 실행시간 × cost 감소율). 집계 기간 동안의 합. 미검증이면 null |
 | `estimated_saved_pct` | number \| null | 위 값 ÷ `diagnosed_total_ms` × 100 |
+| `write_rows` | int | 집계 기간에 이 인덱스를 고쳤어야 할 쓰기 행 수 |
+| `estimated_write_ms` | number | `write_rows` × `options.write_cost_us` |
+| `estimated_net_ms` | number \| null | `estimated_saved_ms` - `estimated_write_ms`. **음수일 수 있음** (쓰기 부담이 더 큼) |
+| `estimated_size_bytes` | int \| null | hypopg 예상 크기. 중복 압축이 반영되지 않아 실제보다 클 수 있음 |
+| `existing_index_count` | int | 이 테이블에 이미 있는 인덱스 수 |
 | `total_calls` | int | 도움 되는 쿼리들의 호출 수 합 |
 | `queries` | array | 도움 되는 쿼리 (아래) |
 | `replaces_existing` | array | 이 인덱스로 대체될 수 있는 기존 인덱스 (제약용 제외) |
@@ -78,7 +83,18 @@
 | `tables` | 읽는 테이블 (파티션은 자식 이름) |
 | `findings` | 규칙 진단 `{rule, severity, node_type, relation, message, evidence, suggestion}`. severity: high / medium / low / info. `evidence` 내용은 규칙마다 다르며 고정하지 않음 |
 | `index_priorities` | 도움 되는 추천 인덱스의 `priority` 목록 |
+| `skew` | 값 쏠림 (아래). 없으면 빈 배열 |
 | `notes` | 이 쿼리에만 해당하는 주의 `{code, message}` |
+
+`queries[].skew[]` : 일반 계획의 가정과 실제 값 분포가 크게 다른 `컬럼 = $n` 조건. 실제 값은 넣지 않습니다.
+
+| 필드 | 내용 |
+|---|---|
+| `table` / `column` | 대상 |
+| `kind` | `rare` 드문 값이면 인덱스가 유리할 수 있음 (지금 전체 스캔) / `common` 흔한 값이면 추정보다 효과가 작을 수 있음 |
+| `assumed_pct` | 일반 계획이 가정한 비율 (%) |
+| `rarest_pct` / `commonest_pct` | 통계상 가장 드문 / 흔한 값의 비율 (%) |
+| `message` | 사람이 읽는 설명 |
 
 ## skipped[] 만
 
@@ -102,7 +118,7 @@
 
 ```sql
 SELECT t.ts, x->>'table' AS tbl, x->>'ddl' AS ddl,
-       (x->>'estimated_saved_ms')::numeric AS saved_ms, (x->>'total_calls')::bigint AS calls
+       (x->>'estimated_net_ms')::numeric AS net_ms, (x->>'total_calls')::bigint AS calls
 FROM tune_json t, jsonb_array_elements(t.doc->'indexes') x
 ORDER BY t.ts DESC, (x->>'priority')::int;
 ```

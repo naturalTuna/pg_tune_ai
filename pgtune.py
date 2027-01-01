@@ -208,7 +208,7 @@ def cmd_index_check(a) -> int:
 
 
 def cmd_workload(a) -> int:
-    r = workload.run(a.dsn, a.db, a.top, a.sort, a.min_calls, a.search_path)
+    r = workload.run(a.dsn, a.db, a.top, a.sort, a.min_calls, a.search_path, a.write_cost_us)
     report = workload.format_report(r)
     print(json.dumps(r, ensure_ascii=False, indent=2) if a.format == "json" else report)
     if not a.no_log:
@@ -220,6 +220,13 @@ def _positive(s: str) -> int:
     n = int(s)
     if n < 1:
         raise argparse.ArgumentTypeError("1 이상이어야 함")
+    return n
+
+
+def _non_negative(s: str) -> float:
+    n = float(s)
+    if not 0 <= n < float("inf"):
+        raise argparse.ArgumentTypeError("0 이상이어야 함")
     return n
 
 
@@ -256,6 +263,8 @@ def build_parser():
     w.add_argument("--min-calls", type=_positive, default=10, help="이 횟수 이상 호출된 쿼리만 (기본 10)")
     w.add_argument("--db", help="진단할 DB (기본: 접속한 DB). pg_stat_statements 는 접속한 DB 에서 읽음")
     w.add_argument("--search-path", help="스키마를 생략한 쿼리를 해석할 search_path (예: app,public)")
+    w.add_argument("--write-cost-us", type=_non_negative, default=workload.WRITE_COST_US,
+                   help="인덱스 1개가 쓰기 1행에 더하는 시간 가정, 마이크로초 (기본 10, 0 이면 쓰기 부담 무시)")
     w.add_argument("--no-log", action="store_true")
     w.set_defaults(func=cmd_workload)
 

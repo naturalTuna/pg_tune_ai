@@ -72,6 +72,7 @@ python3 pgtune.py workload --dsn "..." --format json --no-log > result.json
 | `--min-calls N` | 10 | 이 횟수 이상 호출된 쿼리만 |
 | `--db NAME` | 접속한 DB | 진단할 DB. pg_stat_statements 는 `--dsn` 의 DB 에서 읽음 (hypopg 는 진단할 DB 에 필요) |
 | `--search-path` | 서버 기본 | 스키마를 생략한 쿼리를 해석할 경로 |
+| `--write-cost-us N` | 10 | 인덱스 1개가 쓰기 1행에 더하는 시간 가정(마이크로초). 0 이면 쓰기 부담 무시 |
 
 **`$1` 이 있는 쿼리** (pg_stat_statements 는 값을 `$1` 로 바꿔 저장합니다)
 
@@ -86,14 +87,29 @@ python3 pgtune.py workload --dsn "..." --format json --no-log > result.json
 2. 기존 인덱스와 같거나 그 앞부분인 후보는 뺍니다 (partial / INVALID / 비기본 opclass 인덱스는 기존으로 치지 않음).
 3. 후보마다 그 테이블을 쓰는 **모든** 진단 쿼리를 hypopg 로 비교합니다. 점수 = Σ(총 실행시간 × cost 감소율).
 4. 1등을 고르고, 그것이 있다고 보고 나머지를 다시 계산합니다. 원래 cost 의 5% 이상 더 줄여 주는 쿼리가 없으면 추천하지 않습니다.
+   추천한 인덱스의 앞부분인 후보도 따로 추천하지 않습니다 (`(a, b)` 가 있으면 `(a)` 는 생략).
    PG18 은 skip scan 이 있어 더 많은 쿼리가 한 인덱스로 묶입니다 (버전 분기 없이 cost 로 판단).
+
+5. 우선순위 = 절감 시간 - 쓰기 부담. 쓰기 부담이 더 크면 목록 아래로 내리고 ⚠ 를 붙입니다 (빼지는 않음).
+
+**쓰기 부담**
+
+- pg_stat_statements 에 남은 INSERT / UPDATE / MERGE / COPY 의 행 수 × `--write-cost-us` 입니다. 절감 시간과 집계 기간이 같습니다.
+- UPDATE 는 인덱스 컬럼을 바꾸면 전부, 아니면 HOT 이 아닌 비율만큼만 셉니다.
+- 기본값 10us 는 가정입니다. PG18 에서 데이터가 전부 캐시에 있을 때 잰 값은 0.6 ~ 3us 였고, 디스크 I/O 를 감안해 크게 잡았습니다.
+- 예상 크기는 hypopg 추정치이며 B-tree 중복 압축이 반영되지 않아 실제보다 클 수 있습니다 (중복이 많은 컬럼에서 추정 11MB, 실제 3.6MB).
+
+**값 쏠림**
+
+일반 계획은 평균적인 값 하나로 계산합니다. 예: `status` 가 B 99%, A 1% 면 50% 로 봅니다.
+`컬럼 = $1` 조건의 분포를 `pg_stats` 에서 확인해, 차이가 크면 그 쿼리에 비율과 함께 표시합니다. 표시만 하고 점수는 바꾸지 않습니다.
 
 **한계**
 
-- 일반 계획은 값을 모르므로 **값 쏠림이 반영되지 않습니다.** 예: 1% 뿐인 `status = 'A'` 도 평균 비율로 추정돼 진단에서 빠질 수 있음
+- 쏠림 표시는 `=` 조건만 봅니다. 범위 조건의 쏠림과 여러 컬럼의 상관관계는 반영되지 않습니다
 - 실제 실행시간이 아니라 cost 비교입니다. 적용 전에 실제 값으로 `tune --analyze` 확인을 권장합니다
 - PG18 부터 `IN (1,2,3)` 은 목록이 하나로 합쳐져 저장되어 cost 가 실제보다 낮게 나올 수 있습니다 (해당 쿼리에 표시)
-- 쓰기 비용과 인덱스 크기는 점수에 넣지 않습니다
+- DELETE, VACUUM, WAL 증가와 `WITH` / 트리거 / 함수 안의 쓰기는 부담에 넣지 않습니다. 인덱스 크기는 표시만 합니다
 - UPDATE / DELETE 는 EXPLAIN 만 해도 그 테이블의 쓰기 권한이 필요합니다. 읽기 전용 계정이면 건너뛰고 이유를 표시합니다
 
 JSON 형식은 [docs/workload_json.md](docs/workload_json.md).
@@ -140,7 +156,7 @@ JSON 형식은 [docs/workload_json.md](docs/workload_json.md).
   GRANT pg_read_all_data, pg_read_all_stats TO pgtune;
   -- hypopg 함수는 기본적으로 PUBLIC 실행 가능. pg_hint_plan 실험만 superuser 필요
   ```
-- 인덱스 추천은 cost(추정) 기준이며 **쓰기 부하(INSERT/UPDATE 비용)는 반영하지 않습니다.**
+- 인덱스 추천은 cost(추정) 기준입니다. `tune` / `verify` 는 **쓰기 부하(INSERT/UPDATE 비용)를 반영하지 않습니다** (`workload` 만 추정치로 반영).
 - `index-check` 의 `idx_scan` 은 그 노드 통계입니다. 스탠바이가 있으면 리포트에 경고가 붙으며,
   스탠바이에서 조회용으로 쓰는 인덱스일 수 있으니 모든 노드에서 확인 후 판단하세요.
 
@@ -158,7 +174,7 @@ DSN 비밀번호는 마스킹, 디렉토리 0700 / 파일 0600.
 ```bash
 python3 -m unittest discover -s tests -v                       # 단위 테스트 (DB 불필요)
 PGTUNE_TEST_DSN="host=/tmp port=5432 user=postgres dbname=postgres" \
-  python3 -m unittest discover -s tests -v                     # 실제 PG (테스트 서버에서만: pgtune_it 스키마, pgtune_wl DB 생성 후 삭제)
+  python3 -m unittest discover -s tests -v                     # 실제 PG (테스트 서버에서만: pgtune_it 스키마, pgtune_wl DB 생성 후 삭제, pg_stat_statements 초기화)
 ```
 
 통합 테스트는 이전 버전에서 재현됐던 사고를 그대로 시나리오로 갖고 있습니다:
