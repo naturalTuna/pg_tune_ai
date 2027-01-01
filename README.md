@@ -98,7 +98,7 @@ python3 pgtune.py workload --dsn "..." --format json --no-log > result.json
 5. 고른 인덱스(와 지금 쓰이는 기존 인덱스)에 `INCLUDE` 를 붙여 보고, 원래 cost 의 5% 이상 더 줄 때만 붙입니다 (컬럼 4개, 평균 폭 합계 64 bytes 이하).
 6. 우선순위 = 절감 시간 - 쓰기 부담. 쓰기 부담이 더 크면 목록 아래로 내리고 ⚠ 를 붙입니다 (빼지는 않음).
 
-**추천하는 인덱스 종류** (모두 B-tree)
+**추천하는 인덱스 종류**
 
 | 종류 | 언제 | 예 |
 |---|---|---|
@@ -106,6 +106,19 @@ python3 pgtune.py workload --dsn "..." --format json --no-log > result.json
 | partial | `IS NULL`, `IS NOT NULL`, boolean 처럼 값이 고정된 조건이고 맞는 행이 절반 이하 | `(created_at) WHERE done_at IS NULL` |
 | INCLUDE | 테이블을 읽지 않아도 되게 할 수 있을 때. VACUUM 이 밀린 테이블은 효과가 작음 | `(kind) INCLUDE (amt)` |
 | 드문 값 partial | 값 쏠림이 있는 `=` 조건. 얼마나 자주 그 값으로 조회하는지 몰라 점수 없이 참고로만 표시 | `(st) WHERE st = '<드문 값>'` |
+
+B-tree 로 안 되는 조건은 따로 보여줍니다.
+
+| 종류 | 언제 | 검증 |
+|---|---|---|
+| BRIN | 추천된 B-tree 의 대안. 시간순으로 쌓이는 256MB 이상 테이블의 범위 조회 | hypopg |
+| GIN (`pg_trgm`) | `LIKE '%단어%'`, 정규식 | 미검증 |
+| GIN | `jsonb @>` / `?`, 배열 `@>` / `&&`, 전문 검색 `@@` | 미검증 |
+| GiST | 범위 타입 `&&` / `@>` | 미검증 |
+| B-tree (`text_pattern_ops`) | `LIKE '단어%'` (값이 보이는 `plan-log` 에서만) | hypopg |
+| 파티셔닝 | 20GB 이상이고 기간 조건 조회가 대부분이거나 오래된 행을 DELETE 로 지우는 테이블 | 근거 숫자만 표시 |
+
+미검증은 hypopg 가 지원하지 않는 종류입니다. 조건 모양과 맞는 행의 비율(5% 이하)로 고른 것이므로 테스트 환경에서 확인하세요.
 
 드문 값 partial 은 쿼리에 값이 직접 적혀 있거나 값별 계획(custom plan)을 쓸 때만 탑니다. 값을 바인드하는 prepared statement 가 일반 계획으로 굳으면 타지 않습니다.
 

@@ -24,6 +24,8 @@
 | `indexes` | array | 추천 인덱스, 우선순위 순 |
 | `cleanup` | object | 기존 인덱스 정리 후보 (아래) |
 | `statistics` | array | `CREATE STATISTICS` 추천 (아래) |
+| `special_indexes` | array | GIN / GiST / LIKE 용 인덱스 후보 (아래) |
+| `partitioning` | array | 파티셔닝을 검토할 테이블 (아래) |
 | `queries` | array | 진단한 쿼리 |
 | `skipped` | array | 건너뛴 쿼리와 이유 |
 | `excluded_candidates` | array | 추천에서 뺀 후보 `{ddl, reason, detail}` |
@@ -62,6 +64,7 @@
 | `queries` | array | 도움 되는 쿼리 (아래) |
 | `replaces_existing` | array | 이 인덱스로 대체될 수 있는 기존 인덱스 (제약용 제외) |
 | `invalid_existing` | array | 같은 키의 INVALID 인덱스 |
+| `brin_alternative` | 훨씬 작은 BRIN 으로 대신할 수 있으면 `{ddl, estimated_size_bytes, benefit_kept_pct, correlation}`. `benefit_kept_pct` 는 플래너 추정으로 B-tree 효과의 몇 % 인지, `correlation` 은 저장 순서와 값의 상관. 아니면 null |
 
 `indexes[].queries[]` : `queryid`, `rank`, `calls`, `cost_before`, `cost_after`, `improvement_pct`, `estimated_saved_ms`
 
@@ -88,6 +91,30 @@
 | `idx_scan_by_node` | 노드별 사용 횟수 `{"호스트:포트": 횟수}` |
 | `write_rows` / `estimated_write_saved_ms` | 지우면 줄어드는 쓰기 행 수 / 추정 시간 |
 | `workload_checked` | 숨겨도 **진단한** 쿼리가 나빠지지 않는 것을 확인했는지. 건너뛴 쿼리(`summary.skipped`)는 포함하지 않음 |
+
+## special_indexes[]
+
+| 필드 | 내용 |
+|---|---|
+| `table` / `column` | 대상 |
+| `method` / `operator_class` | `gin`, `gist`, `btree` / 연산자 클래스 (기본이면 null) |
+| `ddl` / `ddl_concurrently` | `indexes` 와 같음 |
+| `extension` | 먼저 만들어야 하는 확장. 없으면 null |
+| `verified` | hypopg 로 확인했는지. GIN / GiST 는 항상 false |
+| `matched_rows_pct` | 조건에 맞는 행의 비율 (%) |
+| `total_ms` | 관련 쿼리의 총 실행시간 (절감 시간이 아님) |
+| `message` / `queries` | 설명 / 관련 쿼리 `{queryid, rank, calls}` |
+
+## partitioning[]
+
+| 필드 | 내용 |
+|---|---|
+| `table` / `column` | 대상과 기준 컬럼 |
+| `size_bytes` / `rows` / `span_days` | 크기 / 행 수 / 값의 기간(일) |
+| `period` / `partitions` | 권하는 단위 (`년`, `분기`, `월`, `주`, `일`) / 예상 개수 |
+| `queries_using_pct` | 진단한 쿼리 중 이 컬럼으로 거르는 것의 시간 비율 (%) |
+| `deleted_rows` / `delete_ms` | 통계 기간에 이 컬럼 조건으로 지운 행 / 걸린 시간 |
+| `ddl_template` / `notes` / `queries` | 파티션 절 / 주의할 것 / 관련 쿼리 `{queryid, rank}` |
 
 ## statistics[]
 

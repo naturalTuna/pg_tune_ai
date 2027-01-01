@@ -116,6 +116,16 @@ dur, size = workload._dur, workload._size
 # ---------------------------------------------------------------------------
 # 명령별 본문
 # ---------------------------------------------------------------------------
+def special(xs: list | None) -> H:
+    if not xs:
+        return H("")
+    return join(tag("h3", "특수 인덱스 후보"), table(["인덱스", "설명", "관련 쿼리"], [
+        [code(x["ddl"]), H(("" if x["verified"] else tag("span", "미검증", "warn") + " ") + e(x["message"])
+                           + (f"<br>{tag('span', '필요한 확장: ' + x['extension'], 'mute')}" if x["extension"] else "")),
+         ", ".join(f"#{q['rank']}" for q in x["queries"])] for x in xs]),
+        tag("p", "미검증은 효과를 미리 계산할 수 없는 종류입니다. 검증 환경에서 만들어 확인한 뒤 적용해야 합니다.", "note"))
+
+
 def sec_workload(r: dict) -> H:
     s, o = r["summary"], r["options"]
     L = [tag("p", f"{r['database']} (PostgreSQL {r['server_version']}), {workload.SORT_LABEL[o['sort']]} 상위 {o['top']}개, "
@@ -138,6 +148,19 @@ def sec_workload(r: dict) -> H:
         L.append(sql_block("적용 SQL", [_ddl(x) for x in r["indexes"]]))
     else:
         L.append(tag("p", "추천할 인덱스가 없습니다."))
+    for x in r["indexes"]:
+        b = x.get("brin_alternative")
+        if b:
+            L.append(tag("p", H(f"{x['priority']}번은 훨씬 작은 BRIN 으로도 됩니다"
+                                f" ({e(size(b['estimated_size_bytes'])) if b['estimated_size_bytes'] else '크기 알 수 없음'}): {code(b['ddl'])}"), "note"))
+    L.append(special(r.get("special_indexes")))
+    if r.get("partitioning"):
+        L.append(tag("h3", "파티셔닝 검토"))
+        L.append(table(["테이블", "기준", "#크기", "#조건에 쓰는 비율", "#지운 행"], [
+            [x["table"], f"{x['column']} ({x['period']} 단위 약 {x['partitions']}개)", size(x["size_bytes"]),
+             f"{x['queries_using_pct']:.0f}%", f"{x['deleted_rows']:,}"] for x in r["partitioning"]]))
+        for x in r["partitioning"]:
+            L.append(H("<ul>" + "".join(tag("li", n) for n in x["notes"]) + "</ul>"))
     if r.get("statistics"):
         L.append(tag("h3", "확장 통계 추천"))
         L.append(table(["테이블", "컬럼", "#추정 행 수", "#실제 행 수"], [
@@ -176,6 +199,7 @@ def sec_planlog(r: dict) -> H:
         L.append(table(["순위", "인덱스", "관련 쿼리", "#추정 절감"], [
             [x["priority"], code(x["ddl"]), ", ".join(f"#{q['rank']}" for q in x["queries"]),
              f"{x['estimated_saved_pct']}%" if x["verified"] else "미검증"] for x in r["indexes"]]))
+    L.append(special(r.get("special_indexes")))
     L.append(tag("h3", "쿼리별 진단"))
     for q in r["queries"]:
         L.append(H('<div class="q">' + join(

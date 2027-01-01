@@ -93,7 +93,7 @@
 | `database` / `server_version` | `--dsn` 을 줬을 때만. 아니면 null |
 | `summary` | `plans` 읽은 계획 수, `queries` 쿼리 종류, `diagnosed`, `total_ms`, `text_format_plans` text 형식이라 못 읽은 수, `broken_plans` 깨진 수, `hypopg` |
 | `indexes` | `--dsn` 이 있으면 `workload` 의 `indexes` 와 같고 `queryid` 대신 `query_id`. 없으면 `verified` 가 false 인 후보 |
-| `statistics` / `skipped` | `workload` 와 같은 뜻 (`query_id` 사용). `skipped` 는 인덱스 검증만 못 한 쿼리 |
+| `statistics` / `special_indexes` / `skipped` | `workload` 와 같은 뜻 (`query_id` 사용). `skipped` 는 인덱스 검증만 못 한 쿼리 |
 | `queries` | `{query_id, rank, query, calls, total_ms, mean_ms, max_ms, analyzed, tables, findings, hotspots}`. 가장 느렸던 실행 기준 |
 
 `query_id` 는 값을 가린 쿼리의 해시라 pg_stat_statements 의 `queryid` 와 다릅니다.

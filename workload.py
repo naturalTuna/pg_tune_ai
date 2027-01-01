@@ -831,10 +831,11 @@ SELECT coalesce(json_object_agg(r, t), '{}') FROM (
   SELECT r, json_build_object(
     'root', (SELECT format('%I.%I', n.nspname, p.relname) FROM pg_class p JOIN pg_namespace n ON n.oid = p.relnamespace
              WHERE p.oid = coalesce(pg_partition_root(c.oid), c.oid)),
-    'partitioned', c.relkind = 'p',
+    'partitioned', c.relkind = 'p', 'bytes', c.relpages * 8192::bigint, 'rows', c.reltuples,
     'hot_ratio', (SELECT coalesce(sum(s.n_tup_hot_upd)::float8 / nullif(sum(s.n_tup_upd), 0), 0) FROM pg_stat_all_tables s
                   WHERE s.relid = c.oid OR s.relid IN (SELECT relid FROM pg_partition_tree(c.oid))),
     'columns', (SELECT json_object_agg(a.attname, json_build_object('width', s.avg_width, 'nulls', s.null_frac,
+                  'type', format_type(a.atttypid, NULL), 'corr', s.correlation,
                   'bool', a.atttypid = 'bool'::regtype,
                   'vals', CASE WHEN a.atttypid = 'bool'::regtype THEN s.most_common_vals::text END, 'freqs',
                   CASE WHEN a.atttypid = 'bool'::regtype THEN s.most_common_freqs END))
@@ -1398,6 +1399,9 @@ def run(dsn: str, db: str | None = None, top: int = 20, sort: str = "total", min
     chosen = [p["cand"] for p in recs]
     if hypo:
         suggest_rare_partial(ex, ok, chosen, tables)
+        advanced.brin_alternative(ex, ok, chosen, tables)
+    special = advanced.special_indexes(ex, ok, tables)
+    partitions = advanced.partition_candidates(tdsn, ok, tables, advanced.fetch_deletes(dsn, target)) if ok else []
     statistics = suggest_statistics(tdsn, ok)
     writes = fetch_writes(dsn, tdsn, target, search_path) if ok else {}
     for p in recs:
@@ -1442,6 +1446,7 @@ def run(dsn: str, db: str | None = None, top: int = 20, sort: str = "total", min
                          if p["gains"] is not None else None} for i in ids],
             "replaces_existing": replaceable(c["cols"], t.get("indexes", []), c.get("include", []), c.get("pred")),
             "invalid_existing": invalid_same(c["cols"], t.get("indexes", [])),
+            "brin_alternative": c.get("brin"),
         })
 
     cleanup = plan_cleanup(tdsn, ex, indexes, chosen, cost_with, {q["queryid"]: q["cost"] for q in ok}, tables,
@@ -1472,6 +1477,8 @@ def run(dsn: str, db: str | None = None, top: int = 20, sort: str = "total", min
         "indexes": indexes,
         "cleanup": cleanup,
         "statistics": statistics,
+        "special_indexes": special,
+        "partitioning": partitions,
         "queries": [dict(stat(q), plan_type="generic" if q["param"] else "literal",
                          cost=q["cost"], cost_after=q.get("cost_after", q["cost"] if hypo else None),
                          tables=q["rels"], findings=q["res"]["findings"], index_priorities=helps.get(q["queryid"], []),
@@ -1549,6 +1556,12 @@ def format_report(r: dict) -> str:
             L.append("      미검증 후보 / 관련 쿼리 " + ", ".join(f"#{q['rank']}" for q in x["queries"]))
         if x["replaces_existing"]:
             L.append(f"      기존 {', '.join(x['replaces_existing'])} 는 이 인덱스로 대체될 수 있음 (생성 후 사용 여부를 보고 판단)")
+        b = x.get("brin_alternative")
+        if b:
+            L.append(f"      대안: {b['ddl']}")
+            L.append(f"        테이블이 이 컬럼 순서대로 쌓여 있어 BRIN 으로도 됨 (플래너 추정으로 B-tree 효과의 {b['benefit_kept_pct']}%, 실제는 대체로 더 나음). "
+                     f"크기 {_size(b['estimated_size_bytes']) if b['estimated_size_bytes'] else '알 수 없음'}, 쓰기 부담도 거의 없음. "
+                     "지난 행을 고치거나 순서가 섞이면 효과가 떨어짐")
         if x["invalid_existing"]:
             L.append(f"      ⚠ 같은 키의 INVALID 인덱스 {', '.join(x['invalid_existing'])} 있음 — 새로 만들기 전에 정리")
         if x["ddl_concurrently"] is None:
@@ -1577,6 +1590,7 @@ def format_report(r: dict) -> str:
             for n in r["cleanup"]["nodes"]:
                 L.append(f"      {n['node']} ({'스탠바이' if n['standby'] else '프라이머리'}), 통계 시작 {n['stats_since'] or '불명'}")
 
+    L += advanced.format_lines(r["special_indexes"], r["partitioning"])
     if r["statistics"]:
         L += ["", "=== 확장 통계 추천 (CREATE STATISTICS) ==="]
         for x in r["statistics"]:
@@ -1628,3 +1642,6 @@ def format_report(r: dict) -> str:
         L += [f"  {c['ddl']}\n      {c['detail']}" for c in r["excluded_candidates"]]
     L += ["", "=== 한계 ==="] + [f"  - {x['message']}" for x in r["limits"]]
     return "\n".join(L)
+
+
+import advanced  # noqa: E402  (advanced 가 이 모듈의 함수를 쓰므로 정의가 끝난 뒤에 불러온다)

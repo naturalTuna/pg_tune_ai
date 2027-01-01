@@ -2,6 +2,15 @@
 
 버전은 `setup.py` 와 `manifest.json` 의 `version`, git 태그 `vX.Y.Z`, 릴리스 파일 `pgtune-X.Y.Z.tar.gz` 가 모두 같습니다.
 
+## [1.3.0] - 2027-01-02
+
+`workload` 가 B-tree 말고 다른 방법도 찾음 (`plan-log --dsn` 에도 적용, 파티셔닝 제외)
+
+- **BRIN 대안**: 순서대로 쌓이는 큰 테이블의 범위 조회에 B-tree 를 추천할 때, 훨씬 작은 BRIN 으로 되는지 hypopg 로 확인해 함께 표시
+- **GIN / GiST / LIKE 인덱스**: `LIKE '%..%'`, `jsonb @>`, 배열, 전문 검색, 범위 타입 조건. 맞는 행이 5% 를 넘으면 제외. hypopg 가 지원하지 않아 "미검증" 으로 표시
+- **파티셔닝 검토**: 20GB 이상 테이블에서 기간 조건 조회와 오래된 행 `DELETE` 를 근거로 기준 컬럼과 단위를 제안. 기본키 변경처럼 걸리는 것도 함께 표시
+- JSON 추가: `special_indexes`, `partitioning`, `indexes[].brin_alternative`
+
 ## [1.2.0] - 2027-01-02
 
 - **`health` 추가**: 쿼리가 느려지는 바탕을 한 번에 점검. 카탈로그와 통계만 읽음. HTML 리포트에도 들어감
