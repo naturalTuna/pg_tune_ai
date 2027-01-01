@@ -115,6 +115,12 @@ class MergeTest(unittest.TestCase):
             "CREATE INDEX ON public.t (a, b)": (False, 10), "CREATE INDEX ON public.t (b)": (False, 5),
             "CREATE INDEX ON public.t (b, a)": (True, 15)})
 
+    def test_lift_partitions(self):
+        t = {"public.t": {"root": "public.parent"}}
+        a, b = dict(q("1", 1, ["a"]), generic=True), dict(q("2", 1, ["a"]), generic=False)
+        w.lift_partitions([a, b], t)
+        self.assertEqual((a["cands"][0]["rel"], b["cands"][0]["rel"]), ("public.parent", "public.t"))
+
     def test_static_merge_without_hypopg(self):
         out = w.merge_static(w.pool_candidates([q("1", 10, ["a", "b"], ["a"]), q("2", 5, ["a"]), q("3", 99, ["c"])]))
         self.assertEqual([(c["ddl"], c["weight"]) for c in out],

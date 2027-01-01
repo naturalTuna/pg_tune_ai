@@ -36,6 +36,10 @@ CREATE TABLE app.p (id int, d date, v int) PARTITION BY RANGE (d);
 CREATE TABLE app.p1 PARTITION OF app.p FOR VALUES FROM ('2024-01-01') TO ('2024-07-01');
 CREATE TABLE app.p2 PARTITION OF app.p FOR VALUES FROM ('2024-07-01') TO ('2025-01-01');
 INSERT INTO app.p SELECT g, date '2024-01-01' + g % 360, g % 1000 FROM generate_series(1, 60000) g;
+-- 테스트 도중 통계가 바뀌어 결과가 달라지지 않게
+ALTER TABLE app.orders SET (autovacuum_enabled = off);
+ALTER TABLE app.p1 SET (autovacuum_enabled = off);
+ALTER TABLE app.p2 SET (autovacuum_enabled = off);
 ANALYZE;
 """
 # (이름, 실행할 SQL, 반복)
@@ -222,9 +226,10 @@ class WorkloadTest(unittest.TestCase):
             return
         msg = " ".join(f["message"] for f in self.find("FROM app.p WHERE d = ")["findings"])
         self.assertNotIn("프루닝 실패", msg)
-        part = [x for x in self.r["indexes"] if x["table"] == "app.p"]
-        self.assertEqual(len(part), 1)
-        self.assertIsNone(part[0]["ddl_concurrently"])
+        part = [x for x in self.r["indexes"] if x["table"].startswith("app.p")]
+        self.assertEqual({x["table"] for x in part}, {"app.p"})      # $n 쿼리는 파티션이 아니라 부모에 추천
+        self.assertIn(["d", "v"], [x["columns"] for x in part])
+        self.assertEqual({x["ddl_concurrently"] for x in part}, {None})
 
     def test_write_cost(self):
         w = workload.fetch_writes(self.dsn, self.dsn, DB, None)
@@ -234,7 +239,7 @@ class WorkloadTest(unittest.TestCase):
         self.assertEqual(sum(x["rows"] for x in workload.fetch_writes(self.dsn, self.dsn, DB, "app")["app.p"]), 10001)
         if not self.generic:
             return
-        x = [x for x in self.r["indexes"] if x["table"] == "app.p"][0]
+        x = [x for x in self.r["indexes"] if x["table"] == "app.p" and x["columns"] == ["d", "v"]][0]
         self.assertEqual((x["write_rows"], x["estimated_write_ms"]), (10000, 100.0))
         self.assertAlmostEqual(x["estimated_net_ms"], x["estimated_saved_ms"] - 100, delta=0.2)
         free = workload.run(self.dsn, top=50, min_calls=2, write_cost_us=0)

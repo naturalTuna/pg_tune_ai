@@ -565,6 +565,14 @@ def invalid_same(cols, indexes: list) -> list:
     return [ix["name"] for ix in indexes if not ix["valid"] and _is_prefix(want, _index_keys(ix))]
 
 
+def lift_partitions(queries: list, tables: dict) -> None:
+    """$n 쿼리는 실행할 때 어느 파티션을 읽을지 모르므로, 파티션 하나에 나온 후보를 부모 테이블 후보로 올린다."""
+    for q in queries:
+        if q["generic"]:
+            for c in q["cands"]:
+                c["rel"] = (tables.get(c["rel"]) or {}).get("root") or c["rel"]
+
+
 def pool_candidates(queries: list) -> list:
     """쿼리별 후보를 모은다. 한 후보가 다른 후보의 컬럼을 전부 포함하면 그 컬럼을 앞으로 옮긴 변형도 추가
     → (a, b) 와 (b) 가 있으면 (b, a) 하나로 둘 다 되는지 비교할 수 있음. 판단은 hypopg cost 로 한다."""
@@ -786,6 +794,9 @@ def run(dsn: str, db: str | None = None, top: int = 20, sort: str = "total", min
     ex = Explainer(tdsn, search_path, hypo)
     ok, skipped = _diagnose(tdsn, ex, data["rows"], info["num"])
     tables = fetch_tables(tdsn, sorted({r for q in ok for r in q["rels"]} | {c["rel"] for q in ok for c in q["cands"]}))
+    lift_partitions(ok, tables)
+    missing = {c["rel"] for q in ok for c in q["cands"]} - set(tables)
+    tables.update(fetch_tables(tdsn, sorted(missing)))
     find_skew(tdsn, ok, tables)
     recs, excluded = _recommend(ex, ok, tables)
     writes = fetch_writes(dsn, tdsn, target, search_path) if recs else {}
