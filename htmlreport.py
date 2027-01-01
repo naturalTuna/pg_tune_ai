@@ -246,7 +246,8 @@ def sec_compare(r: dict) -> H:
             continue
         cls = {"error": "bad", "worse": "bad", "cost_up": "warn", "better": "good"}.get(q["status"], "mute")
         cost = f", 비용 {q['cost_before']:,.0f} → {q['cost_after']:,.0f}" if q["cost_after"] is not None else ""
-        notes = q["differences"] + ([q["message"]] if q["message"] else []) + [f"조치: {x}" for x in q["advice"]]
+        notes = q["differences"] + ([q["message"]] if q["message"] else []) + [f"조치: {x}" for x in q["advice"]] \
+            + ([f"구버전 계획으로 되돌리는 advice (신버전에서 같은 계획이 되는 것을 확인): {q['plan_advice']['advice']}"] if q.get("plan_advice") else [])
         L.append(H('<div class="q">' + join(
             tag("p", H(f"<b>#{q['rank']}</b> {tag('span', upgrade.STATUS[q['status']], cls)}{e(cost)}")), tag("p", code(q["query"])),
             H("<ul>" + "".join(tag("li", n) for n in notes) + "</ul>") if notes else "") + "</div>"))

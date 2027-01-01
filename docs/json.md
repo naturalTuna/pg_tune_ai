@@ -1,12 +1,13 @@
 # JSON 출력 형식 (schema_version 1)
 
-모든 명령은 `--format json` 을 지원하고, 결과는 항상 객체 하나입니다. (`snapshot`, `report` 는 파일을 만들 뿐 JSON 출력이 없음)
+모든 명령은 `--format json` 을 지원하고, 결과는 항상 객체 하나입니다. (`snapshot`, `report`, `rules` 는 이 형식을 쓰지 않음)
 
 | 공통 필드 | 내용 |
 |---|---|
 | `schema_version` | 이 형식의 버전. 필드 추가는 올리지 않음 |
 | `command` | `tune`, `workload`, `compare`, `analyze`, `verify`, `hint`, `stats`, `index-check`, `plan-log`, `effect`, `health` |
 | `generated_at` | 생성 시각 (ISO 8601, UTC) |
+| `rules` | 규칙 파일을 썼으면 `{version, sha256, file}`, 아니면 null |
 
 `workload` 는 [workload_json.md](workload_json.md), `compare` 는 [compare_json.md](compare_json.md). 나머지는 아래입니다.
 시간은 ms, cost 는 플래너 cost 입니다. 쿼리 조건의 실제 값이 `evidence` 등에 들어갈 수 있으니 취급에 주의하세요.
@@ -49,7 +50,8 @@
 
 | 필드 | 내용 |
 |---|---|
-| `hint_available` / `hint_message` | pg_hint_plan 을 쓸 수 있는지 / 못 쓰는 이유 |
+| `hint_available` / `hint_message` | 계획 실험을 할 수 있는지 / 못 하는 이유 |
+| `hint_backend` | `pg_hint_plan` 또는 `pg_plan_advice` (PG19 이상). 못 쓰면 null |
 | `results` | `{kind, label, target, applied, plan_changed, cost_before, cost_after, ms_before, ms_after, verdict, detail}`. kind: hint / setting |
 
 ## stats

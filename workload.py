@@ -27,6 +27,7 @@ import extstats
 import index_check
 import nodes
 import pgexec
+import rules
 import sqlguard
 import verifier
 
@@ -675,6 +676,7 @@ class Explainer:
         self.dsn, self.search_path = dsn, search_path
         self.hypopg = sqlguard.quote_ident(hypopg) if hypopg else None
         self._ver = None
+        self.prelude = []          # EXPLAIN 전에 같은 트랜잭션에서 실행할 문장 (내부에서 만든 것만)
 
     def version(self) -> int:
         if self._ver is None:
@@ -711,6 +713,7 @@ class Explainer:
         for i, d in enumerate(ddls or []):
             variables[f"pgtune_d{i}"] = sqlguard.index_ddl(d)
             body += [f"SELECT '{mark}';", f"SELECT indexrelid FROM {self.hypopg}.hypopg_create_index(:'pgtune_d{i}');"]
+        body += self.prelude
         for q in queries:
             if q.get("prepare"):      # $n 개수. 값은 NULL 로 넘기지만 일반 계획이라 쓰이지 않음 (PG12+)
                 # 파티션 프루닝을 켜 두면 NULL 로 넘긴 값 때문에 파티션이 전부 계획에서 빠진다
@@ -1377,10 +1380,11 @@ def _recommend(ex: Explainer, queries: list, tables: dict) -> tuple:
 
 
 def run(dsn: str, db: str | None = None, top: int = 20, sort: str = "total", min_calls: int = 10,
-        search_path: str | None = None, write_cost_us: float = WRITE_COST_US, others: list | None = None,
+        search_path: str | None = None, write_cost_us: float | None = None, others: list | None = None,
         source: dict | None = None) -> dict:
     """others: 같은 클러스터의 나머지 노드 DSN (미사용 인덱스 판정에만 씀)
     source: pg_stat_statements 대신 진단할 쿼리 (fetch_top 과 같은 모양). planlog 가 로그의 쿼리를 넘긴다"""
+    write_cost_us = WRITE_COST_US if write_cost_us is None else write_cost_us
     info = server_info(dsn)
     target = db or info["db"]
     tdsn = db_dsn(dsn, target) if target != info["db"] else dsn
@@ -1463,7 +1467,7 @@ def run(dsn: str, db: str | None = None, top: int = 20, sort: str = "total", min
     if any(q["generic"] for q in ok):
         limits.insert(0, "generic_plan")
     return {
-        "schema_version": SCHEMA_VERSION, "command": "workload",
+        "schema_version": SCHEMA_VERSION, "command": "workload", "rules": rules.loaded,
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "database": target, "server_version": info["version"], "server_version_num": info["num"],
         "stats_since": data["stats_since"],

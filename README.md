@@ -54,6 +54,7 @@ pip3 install .                    # 또는 설치 → pgtune 명령
 | `verify` | 인덱스 1개를 hypopg 로 검증 |
 | `hint` | 힌트 1개를 pg_hint_plan 으로 실험 (`--hint "HashJoin(o c)"`) |
 | `stats` | 쿼리에 쓰인 테이블 통계 / vacuum 상태 |
+| `rules` | 판단 기준과 규칙 보기 / 규칙 파일 확인 ([아래](#규칙-파일)) |
 | `health` | DB 전체 상태 점검: VACUUM, 외래키, 시퀀스, 설정, 복제 슬롯 ([아래](#db-상태-점검-health)) |
 | `index-check` | DB 전체 인덱스 점검 (미사용 / 중복 / INVALID / 큰 인덱스, `--exact-bloat` 실측) |
 
@@ -198,6 +199,19 @@ python3 pgtune.py compare --before before.json --dsn "host=new dbname=app user=p
 - 파일에는 쿼리 원문이 들어 있습니다 (권한 600 으로 저장)
 - JSON 형식: [docs/compare_json.md](docs/compare_json.md)
 
+**나빠진 계획 되돌리기 (신버전이 PG19 이상일 때)**
+
+나빠진 쿼리는 구버전 계획을 PG19 의 `pg_plan_advice` 문법으로 옮겨 신버전에서 시험하고, 같은 계획이 되면 그 내용을 보여줍니다.
+
+```
+→ 급하면 구버전 계획으로 되돌릴 수 있음 (신버전에서 같은 계획이 되는 것을 확인, cost 4,981):
+    SET LOCAL pg_plan_advice.advice = 'JOIN_ORDER(o c) HASH_JOIN(c) SEQ_SCAN(o) ...';
+```
+
+- `LOAD` 권한(superuser)이나 `session_preload_libraries = 'pg_plan_advice'` 가 필요합니다
+- 쿼리를 고칠 수 없으면 `pg_stash_advice` 로 queryid 에 고정할 수 있습니다
+- cost 가 커졌어도 실제로는 빨라졌을 수 있으니 **시간을 먼저 비교**하세요. 데이터가 바뀌어도 계획이 고정되므로 임시 조치로만 쓰세요
+
 ### 적용 전후 비교 (`effect`)
 
 추정이 아니라 **운영 중 실제로 걸린 시간**을 비교합니다. 쿼리를 시험 실행하지 않습니다.
@@ -289,6 +303,36 @@ HTML 파일 하나이고 외부 주소를 쓰지 않습니다. 브라우저에�
 | planning_heavy / jit_overhead | 계획 시간 / JIT 과다 | prepared statement / jit off |
 
 ---
+
+### 규칙 파일
+
+판단 기준을 바꾸거나 규칙을 더할 때 프로그램을 다시 설치하지 않아도 됩니다. 폐쇄망에는 이 JSON 파일만 반입하면 됩니다.
+
+```bash
+python3 pgtune.py rules                       # 기준값과 설명
+python3 pgtune.py rules --dump > rules.json   # 지금 값을 파일로
+python3 pgtune.py rules --check rules.json    # 틀린 곳이 없는지, 무엇이 달라지는지
+python3 pgtune.py --rules rules.json health --dsn "..."
+```
+
+```json
+{
+  "format": 1,
+  "version": "2027.01-고객사A",
+  "thresholds": {"health.cache_hit": 0.95, "plan.seq_scan_rows": 5000},
+  "disabled": ["random_page_cost"],
+  "plan_rules": [
+    {"id": "big_cte", "severity": "medium", "pg_min": 13,
+     "when": [{"field": "Node Type", "op": "==", "value": "CTE Scan"}, {"field": "Plan Rows", "op": ">", "value": 100000}],
+     "message": "CTE 결과 {Plan Rows}행을 다시 읽음", "suggestion": "한 번만 쓰는 CTE 면 NOT MATERIALIZED 검토"}
+  ]
+}
+```
+
+- 기본값과 다른 것만 적으면 됩니다. 이름이 틀리면 실행하지 않고 어디가 틀렸는지 알려 줍니다
+- `plan_rules` 의 `field` 는 `EXPLAIN (FORMAT JSON)` 의 노드 항목 이름입니다. 조건을 모두 만족하면 보고합니다
+- 파일의 내용은 비교에만 쓰고 SQL 로 실행하지 않습니다
+- 결과 JSON 에 규칙 파일의 `version` 과 `sha256` 이 남아, 어떤 기준으로 나온 결과인지 알 수 있습니다
 
 ## 안전장치 (운영 DB 에서 쓰기 전에 꼭 읽기)
 

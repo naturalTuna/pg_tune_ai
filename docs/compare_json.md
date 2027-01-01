@@ -6,6 +6,7 @@
 | 필드 | 내용 |
 |---|---|
 | `schema_version` / `command` | 이 형식의 버전 / `"compare"` |
+| `rules` | 규칙 파일을 썼으면 `{version, sha256, file}`, 아니면 null |
 | `generated_at` | 생성 시각 (ISO 8601, UTC) |
 | `before` / `after` | 구버전 / 신버전: `server_version`, `server_version_num`, `database`, `generated_at` |
 | `summary` | 상태별 쿼리 수 (아래 상태가 모두 들어 있음) |
@@ -23,6 +24,7 @@
 | `cost_before` / `cost_after` | 구할 수 없으면 null |
 | `differences` | 계획 차이 (사람이 읽는 문장) |
 | `advice` | 확인할 것 (사람이 읽는 문장) |
+| `plan_advice` | PG19 이상에서 나빠진 쿼리를 구버전 계획으로 되돌리는 advice `{advice, cost}`. 신버전에서 같은 계획이 되는 것을 확인한 경우만, 아니면 null |
 | `message` | 오류 / 비교하지 못한 이유. 없으면 null |
 
 | `status` | 뜻 |

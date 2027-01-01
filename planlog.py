@@ -177,7 +177,7 @@ def _clean(findings: list) -> list:
 
 
 def run(paths: list, dsn: str | None = None, top: int = 20, min_ms: float = 0, log_db: str | None = None,
-        search_path: str | None = None, write_cost_us: float = workload.WRITE_COST_US) -> dict:
+        search_path: str | None = None, write_cost_us: float | None = None) -> dict:
     info = collect(paths, min_ms, log_db)
     picked = info["groups"][:top]
     queries = []

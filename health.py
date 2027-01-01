@@ -21,6 +21,7 @@ import json
 import re
 
 import pgexec
+import rules
 import sqlguard
 
 GB, MB = 1 << 30, 1 << 20
@@ -561,6 +562,13 @@ CHECKS = {"vacuum": (xid_wraparound, vacuum_blockers, vacuum_behind, table_bloat
           "config": (unsafe_settings, memory_settings, checkpoint_settings, work_mem, other_settings),
           "activity": (database_stats, replication_slots, connections, lock_waits, heavy_seq_scans)}
 
+CHECK_NAMES = ("autovacuum_off", "cache_hit", "checkpoint", "checksum_failure", "connections", "dead_tuples", "deadlocks",
+               "fk_without_index", "heavy_seq_scan", "idle_timeout", "lock_wait", "long_transaction",
+               "low_hot_update", "memory_setting", "no_pg_stat_statements", "no_primary_key",
+               "pending_restart", "prepared_transaction", "random_page_cost", "replication_slot",
+               "sequence_exhaustion", "stale_statistics", "table_bloat", "unsafe_setting", "vacuum_threshold",
+               "work_mem", "work_mem_query", "xid_wraparound")
+
 
 def run(dsn: str, ram: int | None = None, only: list | None = None) -> dict:
     c = Ctx(dsn, ram)
@@ -570,7 +578,7 @@ def run(dsn: str, ram: int | None = None, only: list | None = None) -> dict:
             continue
         for fn in fns:
             try:
-                found += [dict({"category": cat}, **f) for f in fn(c)]
+                found += [dict({"category": cat}, **f) for f in fn(c) if f["check"] not in rules.disabled]
             except RuntimeError as e:
                 m = re.search(r"ERROR:\s*(.+)", str(e))
                 skipped.append({"category": cat, "check": fn.__name__, "message": m.group(1) if m else str(e).strip().splitlines()[-1]})

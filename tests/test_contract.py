@@ -27,12 +27,13 @@ OPTIONS = {
     "compare": "--before --dsn --after --db --search-path --all --format --no-log",
     "analyze": "--dsn --sql --plan-file --format --analyze --no-analyze",
     "verify": "--dsn --sql --format --index",
-    "hint": "--dsn --sql --format --analyze --no-analyze --hint --expect",
+    "hint": "--dsn --sql --format --analyze --no-analyze --hint --advice --expect",
     "stats": "--dsn --sql --format",
     "index-check": "--dsn --format --min-scans --exact-bloat --node",
     "plan-log": "--file --dsn --top --min-ms --log-db --search-path --write-cost-us --format --no-log",
     "effect": "--before --dsn --min-calls --format --no-log",
     "health": "--dsn --format --ram --only --no-log",
+    "rules": "--dump --check",
     "report": "--in --out --title --author --force",
 }
 FIELDS = {

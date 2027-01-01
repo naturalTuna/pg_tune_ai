@@ -2,6 +2,16 @@
 
 버전은 `setup.py` 와 `manifest.json` 의 `version`, git 태그 `vX.Y.Z`, 릴리스 파일 `pgtune-X.Y.Z.tar.gz` 가 모두 같습니다.
 
+## [1.4.0] - 2027-01-02
+
+- **PG19 `pg_plan_advice` 지원**: PG19 에서는 `tune` 의 실행계획 실험을 기본 포함된 `pg_plan_advice` 로 함 (`pg_hint_plan` 설치 불필요, 없으면 기존 방식).
+  직접 시험: `hint --advice "HASH_JOIN(c)"`
+- **업그레이드로 나빠진 계획 되돌리기**: `compare` 가 구버전 계획을 advice 로 옮겨, 신버전(PG19 이상)에서 정말 같은 계획이 되는지 확인한 뒤 보여줌.
+  서브쿼리 / 파티션이 섞인 계획은 옮기지 못함
+- **규칙 파일**: 판단 기준 43개 변경, 규칙 끄기, 실행계획 규칙 추가를 JSON 파일로. `--rules 파일` 또는 `PGTUNE_RULES`.
+  지금 값 보기 / 내보내기 / 확인은 `rules` 명령. 결과 JSON 에 쓴 규칙 파일의 버전과 sha256 이 남음
+- JSON 추가: `rules`, `hint_backend`, `compare` 의 `queries[].plan_advice`
+
 ## [1.3.0] - 2027-01-02
 
 `workload` 가 B-tree 말고 다른 방법도 찾음 (`plan-log --dsn` 에도 적용, 파티셔닝 제외)

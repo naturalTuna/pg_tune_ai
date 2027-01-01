@@ -22,8 +22,10 @@ import json
 import os
 from datetime import datetime, timezone
 
+import advice as plan_advice
 import analyzer
 import pgexec
+import rules
 import sqlguard
 import verifier
 import workload
@@ -255,13 +257,36 @@ def classify(a: dict, b: dict) -> str:
     return "worse" if ratio > WORSE else "better" if ratio < BETTER else "changed"
 
 
+def restore_plans(dsn: str, search_path: str | None, before: dict, r: dict) -> None:
+    """PG19 이상: 나빠진 쿼리에 구버전 계획을 advice 로 주고, 신버전에서 정말 그 계획이 되는지 확인해 plan_advice 를 채운다."""
+    worse = [q for q in r["queries"] if q["status"] == "worse"]
+    if not worse or not plan_advice.available(dsn, r["after"]["server_version_num"])[0]:
+        return
+    plans = {q["query"]: q["plan"] for q in before["queries"]}
+    for q in worse:
+        old = plans[q["query"]]
+        try:
+            text = plan_advice.from_plan(old)
+            sql = sqlguard.single_statement(q["query"])
+            if workload.has_params(sql):
+                sql = workload.fix_typed_params(sql, r["after"]["server_version_num"])
+                sql = workload.compact_params(workload.infer_limit(sql, q["rows"] or 0, q["calls"] or 0) or sql)
+            ex = workload.Explainer(dsn, search_path)
+            ex.prelude = [plan_advice.LOAD, plan_advice.set_sql(text, True)]
+            new = ex.run([{"sql": sql, "generic": False, "prepare": workload.max_param(sql)}])[0][0]["Plan"]
+        except (RuntimeError, ValueError):
+            continue                     # 옮길 수 없는 모양(서브쿼리, 파티션 등)
+        if _access(new) == _access(old) and _joins(new) == _joins(old):
+            q["plan_advice"] = {"advice": text, "cost": verifier.top_cost(new)}
+
+
 def compare(before: dict, after: dict) -> dict:
     by_text = {q["query"]: q for q in after["queries"]}
     items = []
     for q in before["queries"]:
         n = by_text.get(q["query"])
         item = {k: q.get(k) for k in _KEEP}
-        item.update(status="not_compared", cost_before=None, cost_after=None, differences=[], advice=[], message=q["error"])
+        item.update(status="not_compared", cost_before=None, cost_after=None, differences=[], advice=[], message=q["error"], plan_advice=None)
         if q["plan"]:
             item["cost_before"] = verifier.top_cost(q["plan"])
             if n is None:
@@ -291,7 +316,7 @@ def compare(before: dict, after: dict) -> dict:
     def side(s):
         return {k: s[k] for k in ("server_version", "server_version_num", "database", "generated_at")}
     return {
-        "schema_version": SCHEMA_VERSION, "command": "compare",
+        "schema_version": SCHEMA_VERSION, "command": "compare", "rules": rules.loaded,
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "before": side(before), "after": side(after),
         "summary": {s: sum(i["status"] == s for i in items) for s in ORDER},
         "settings_changed": [{"name": k, "before": sa[k], "after": sb[k]} for k in sorted(set(sa) & set(sb)) if sa[k] != sb[k]],
@@ -333,6 +358,14 @@ def format_report(r: dict, show_all: bool = False) -> str:
             if q["message"]:
                 L.append(f"    이유: {q['message']}")
             L += [f"    → {x}" for x in q["advice"]]
+            if q["plan_advice"]:
+                L.append("    → 급하면 구버전 계획으로 되돌릴 수 있음 (신버전에서 같은 계획이 되는 것을 확인, "
+                         f"cost {q['plan_advice']['cost']:,.0f}):")
+                L.append(f"        {plan_advice.set_sql(q['plan_advice']['advice'], True)}")
+    if any(q["plan_advice"] for q in r["queries"]):
+        L += ["", "※ 되돌리기 전에 실제 시간을 꼭 비교할 것 — cost 만 커지고 실제로는 빨라졌을 수 있음.",
+              "  쿼리를 고칠 수 없으면 pg_stash_advice 로 고정: SELECT pg_create_advice_stash('pgtune'); "
+              "SELECT pg_set_stashed_advice('pgtune', <신버전의 queryid>, '<위의 내용>');"]
     L += ["", "=== 한계 ===",
           "  - 쿼리를 실행하지 않고 계획과 cost(추정)만 비교. cost 계산식이 버전마다 조금 달라 작은 차이는 의미 없음",
           "  - 신버전에 구버전과 비슷한 양의 데이터가 있고 ANALYZE 가 끝나 있어야 함 (통계만 옮기면 안 됨 — 플래너가 실제 파일 크기를 봄)",
