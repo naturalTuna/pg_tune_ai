@@ -46,6 +46,7 @@ pip3 install .                    # 또는 설치 → pgtune 명령
 |---|---|
 | `tune` | ★ 전체: 진단 → 테이블 통계 → 인덱스 후보(hypopg) → 실행계획 대안(pg_hint_plan) → 설정 실험 → 우선순위 추천 |
 | `workload` | ★ 느린 쿼리 Top N 일괄 진단 → 여러 쿼리에 도움 되는 인덱스를 묶어 우선순위 추천 ([아래](#워크로드-진단-workload)) |
+| `snapshot` / `compare` | 업그레이드 전후 실행계획 비교 → 바뀐 쿼리와 확인할 것만 표시 ([아래](#업그레이드-비교-snapshot--compare)) |
 | `analyze` | 진단만 (규칙 + 핫스팟 + 후보 목록). `--plan-file plan.json` 으로 오프라인 진단 가능 |
 | `verify` | 인덱스 1개를 hypopg 로 검증 |
 | `hint` | 힌트 1개를 pg_hint_plan 으로 실험 (`--hint "HashJoin(o c)"`) |
@@ -133,6 +134,32 @@ python3 pgtune.py workload --dsn "..." --format json --no-log > result.json
 
 JSON 형식은 [docs/workload_json.md](docs/workload_json.md).
 
+### 업그레이드 비교 (`snapshot` / `compare`)
+
+버전을 올리기 전에, 계획이 바뀌거나 오류가 나는 쿼리를 미리 찾습니다. 쿼리는 실행하지 않고 EXPLAIN 만 합니다.
+
+```bash
+# 1) 구버전: 상위 100개 쿼리와 계획을 파일로 저장 (pg_stat_statements 필요)
+python3 pgtune.py snapshot --dsn "host=old dbname=app user=postgres" --out before.json
+
+# 2) 파일을 옮겨서 신버전과 비교 (데이터를 옮기고 ANALYZE 까지 끝낸 뒤)
+python3 pgtune.py compare --before before.json --dsn "host=new dbname=app user=postgres"
+```
+
+신버전 결과도 파일로 남기려면 `snapshot --queries before.json --out after.json` 후 `compare --before before.json --after after.json`.
+
+| 구분 | 뜻 |
+|---|---|
+| 신버전에서 오류 | 없어진 함수 / 확장, 바뀐 문법 |
+| 계획이 바뀌고 나빠짐 | cost 1.2배 초과. 빠진 인덱스 → 통계 → 행 수 차이 순으로 확인할 것을 표시 |
+| 계획은 같지만 cost 증가 | 2배 이상. 데이터나 통계가 다른지 의심 |
+| 좋아짐 | 예: PG18 skip scan |
+
+- 신버전에 **비슷한 양의 데이터와 통계**가 있어야 합니다. 통계만 옮기면(`pg_dump --statistics-only`) 안 됩니다. 플래너가 실제 파일 크기를 보기 때문에 빈 테이블은 cost 0 이 됩니다
+- `$1` 쿼리는 PG13 부터 값 없이 비교합니다 (`PREPARE` + `force_generic_plan`). 특정 값에서만 나빠지는 경우는 알 수 없습니다
+- 파일에는 쿼리 원문이 들어 있습니다 (권한 600 으로 저장)
+- JSON 형식: [docs/compare_json.md](docs/compare_json.md)
+
 ### 진단 규칙 (15종)
 
 | 규칙 | 감지 | 조치 방향 |
@@ -193,7 +220,7 @@ DSN 비밀번호는 마스킹, 디렉토리 0700 / 파일 0600.
 ```bash
 python3 -m unittest discover -s tests -v                       # 단위 테스트 (DB 불필요)
 PGTUNE_TEST_DSN="host=/tmp port=5432 user=postgres dbname=postgres" \
-  python3 -m unittest discover -s tests -v                     # 실제 PG (테스트 서버에서만: pgtune_it 스키마, pgtune_wl DB 생성 후 삭제, pg_stat_statements 초기화)
+  python3 -m unittest discover -s tests -v                     # 실제 PG (테스트 서버에서만: pgtune_it 스키마, pgtune_wl / pgtune_up DB 생성 후 삭제, pg_stat_statements 초기화)
 ```
 
 통합 테스트는 이전 버전에서 재현됐던 사고를 그대로 시나리오로 갖고 있습니다:

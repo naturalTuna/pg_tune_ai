@@ -4,7 +4,7 @@ from setuptools import setup
 
 setup(
     name="pgtune",
-    version="0.6.0",
+    version="0.7.0",
     description="규칙엔진 기반 PostgreSQL 쿼리 튜닝 도구",
     python_requires=">=3.7",
     author="naturalTuna",
@@ -13,7 +13,7 @@ setup(
     classifiers=["License :: OSI Approved :: MIT License"],
     # 단일 파일 모듈 — pgtune.py 가 import 하는 것 전부 포함해야 설치 후 동작
     py_modules=["pgtune", "analyzer", "verifier", "index_check", "tunelog",
-                "hint_verifier", "stats_check", "pgexec", "sqlguard", "workload"],
+                "hint_verifier", "stats_check", "pgexec", "sqlguard", "workload", "upgrade"],
     packages=[],
     entry_points={
         "console_scripts": [
