@@ -9,7 +9,8 @@ workload.py  —  느린 쿼리 Top N 일괄 진단  [naturalTuna]
   hypopg 로 "관련 쿼리 전체" 에 대해 비교 → 여러 쿼리에 도움 되는 인덱스를 우선순위로 추천
 
   - 전부 READ ONLY 트랜잭션 + ROLLBACK, EXPLAIN 만 사용 (ANALYZE 없음 = 쿼리를 실행하지 않음)
-  - $1 이 있는 쿼리는 EXPLAIN (GENERIC_PLAN) 으로 진단 (PG16+). PG15 이하는 건너뛰고 이유를 표시
+  - $1 이 있는 쿼리는 EXPLAIN (GENERIC_PLAN) 으로 진단. PG15 이하는 이 옵션이 없어
+    PREPARE + plan_cache_mode=force_generic_plan 으로 같은 계획을 구한다
   - 추천 SQL 은 출력만 한다. 실행하지 않음
 
   JSON 형식: docs/workload_json.md (바꿀 때 SCHEMA_VERSION 과 문서를 같이 수정)
@@ -69,6 +70,19 @@ def db_dsn(dsn: str, db: str) -> str:
     return (dsn + " " if "=" in dsn else "") + f"dbname={val}"      # 같은 키는 뒤에 쓴 값이 적용됨
 
 
+PG_MIN, PG_MAX = 13, 19      # 지원 범위. manifest.json 의 requires.pg, CI 매트릭스와 같아야 함 (테스트로 확인)
+
+
+def check_version(num: int) -> str | None:
+    """지원보다 낮으면 오류, 높으면 경고 문구. 범위 안이면 None."""
+    major = num // 10000
+    if major < PG_MIN:
+        raise RuntimeError(f"PostgreSQL {major} 은 지원하지 않음 (지원: {PG_MIN} ~ {PG_MAX})")
+    if major > PG_MAX:
+        return f"PostgreSQL {major} 은 테스트하지 않은 버전 (지원: {PG_MIN} ~ {PG_MAX}) — 결과가 정확하지 않을 수 있음"
+    return None
+
+
 def server_info(dsn: str) -> dict:
     out = pgexec.run_psql(dsn, "SELECT json_build_object('db', current_database(), "
                                "'num', current_setting('server_version_num')::int, "
@@ -82,6 +96,11 @@ _SYSTEM = re.compile(r"\b(pg_catalog|information_schema|hypopg\w*|pg_stat\w*|pg_
 _SESSION_FN = re.compile(r"\b(set_config|current_setting|current_database|current_schema|version|pg_backend_pid|"
                          r"pg_is_in_recovery)\s*\(", re.I)
 _TARGET = {"SELECT", "WITH", "INSERT", "UPDATE", "DELETE", "MERGE", "VALUES", "TABLE"}
+
+
+# 진단 대상이 아닌 문장이 많아도 LIMIT 안에 실제 쿼리가 들어오게 DB 에서 먼저 거른다
+_UTILITY = (r"^\s*(explain|prepare|execute|deallocate|set|reset|show|begin|start|commit|rollback|savepoint|release|"
+            r"discard|declare|fetch|close|copy|vacuum|analyze|create|alter|drop|grant|revoke|truncate|refresh|call|do)\M")
 
 
 def is_system_query(code: str) -> bool:
@@ -116,10 +135,10 @@ SELECT json_build_object(
   'hidden', (SELECT count(*) FROM s WHERE queryid IS NULL),
   'db_total_ms', (SELECT coalesce(sum(total_ms), 0) FROM g),
   'rows', (SELECT coalesce(json_agg(t), '[]') FROM (
-     SELECT * FROM g WHERE calls >= :pgtune_min ORDER BY {SORTS[sort]} DESC, queryid LIMIT :pgtune_lim) t));
+     SELECT * FROM g WHERE calls >= :pgtune_min AND query !~* :'pgtune_util' ORDER BY {SORTS[sort]} DESC, queryid LIMIT :pgtune_lim) t));
 """
     try:
-        data = json.loads(pgexec.run_psql(dsn, sql, {"pgtune_db": db, "pgtune_min": int(min_calls),
+        data = json.loads(pgexec.run_psql(dsn, sql, {"pgtune_db": db, "pgtune_min": int(min_calls), "pgtune_util": _UTILITY,
                                                      "pgtune_lim": max(top * 10, 500)}))
     except RuntimeError as e:
         if "total_exec_time" in str(e):
@@ -457,6 +476,14 @@ def max_param(sql: str) -> int:
     return max([int(p[1:]) for p in _PARAM.findall(sqlguard.code_only(sql))], default=0)
 
 
+def compact_params(sql: str) -> str:
+    """$n 번호의 빈자리를 없앤다 ($1, $3 → $1, $2). 일부를 실제 값으로 바꾸면 빈자리가 생기는데
+    PREPARE 는 쓰이지 않은 번호의 타입을 알 수 없다고 거부한다."""
+    nums = sorted({int(p[1:]) for p in _PARAM.findall(sqlguard.code_only(sql))})
+    new = {n: i for i, n in enumerate(nums, 1)}
+    return _sub_code(_PARAM, lambda m: f"${new[int(m.group(0)[1:])]}", sql)
+
+
 def _sub_code(rx, repl, sql: str) -> str:
     """주석 / 문자열 밖에서만 치환 (code_only 는 원문과 길이가 같음)."""
     out, pos = [], 0
@@ -466,15 +493,17 @@ def _sub_code(rx, repl, sql: str) -> str:
     return "".join(out) + sql[pos:]
 
 
-def fix_typed_params(sql: str) -> str:
+def fix_typed_params(sql: str, ver: int = PG_MAX * 10000) -> str:
     """date '2024-01-01' 은 pg_stat_statements 에 'date $1' 로 남는데 이 형태는 문법 오류
-    → CAST($1 AS date). extract(year FROM x) 도 같은 이유로 함수 호출 형태로 바꾼다."""
+    → CAST($1 AS date). extract(year FROM x) 도 같은 이유로 함수 호출 형태로 바꾼다.
+    PG13 에는 extract 함수가 없고 EXTRACT 가 date_part 로 처리된다."""
+    func = "extract" if ver >= 140000 else "date_part"
     def typed(m):
         if m.group("iv"):
             return f"CAST({m.group('ivp')} AS interval{m.group('fld') or ''})"
         return f"CAST({m.group('p')} AS {m.group('ty')})"
     sql = _sub_code(_TYPED, typed, sql)
-    return _sub_code(_EXTRACT, lambda m: f"pg_catalog.extract({m.group(1)},", sql)
+    return _sub_code(_EXTRACT, lambda m: f"pg_catalog.{func}({m.group(1)},", sql)
 
 
 _OFFSET = re.compile(r"\bOFFSET\b", re.I)
@@ -512,17 +541,38 @@ def query_notes(sql: str, rewritten: bool) -> list:
 # ---------------------------------------------------------------------------
 # EXPLAIN 일괄 실행
 # ---------------------------------------------------------------------------
+_PREPARED = "pgtune_q"      # 이름을 바꿔 가며 쓰면 실행할 때마다 pg_stat_statements 에 새 항목이 생김
+
+
 class Explainer:
     """여러 쿼리를 한 세션(READ ONLY + ROLLBACK)에서 EXPLAIN. 가상 인덱스를 얹어서도 실행."""
 
     def __init__(self, dsn: str, search_path: str | None = None, hypopg: str | None = None):
         self.dsn, self.search_path = dsn, search_path
         self.hypopg = sqlguard.quote_ident(hypopg) if hypopg else None
+        self._ver = None
+
+    def version(self) -> int:
+        if self._ver is None:
+            self._ver = server_info(self.dsn)["num"]
+        return self._ver
+
+    def _how(self, q: dict) -> dict:
+        """$n 쿼리를 이 서버에서 EXPLAIN 하는 방법을 정한다."""
+        if not q.get("generic"):
+            return q
+        sql = compact_params(q["sql"])
+        return {"sql": sql, "generic": True} if self.version() >= GENERIC_PLAN_MIN \
+            else {"sql": sql, "generic": False, "prepare": max_param(sql)}
 
     def run(self, queries: list, ddls: list | None = None, hide: list | None = None) -> tuple:
         """queries: [{sql, generic}] → ([root...], [가상 인덱스 oid...]). hide: 없는 것으로 칠 기존 인덱스"""
+        queries = [self._how(q) for q in queries]
         mark = "__PGT_" + uuid.uuid4().hex
         variables, body = {}, []
+        # pgtune 의 EXPLAIN 이 pg_stat_statements 에 쌓여 실제 쿼리를 밀어내지 않게 (superuser 만 바꿀 수 있는 설정)
+        body.append("SELECT set_config('pg_stat_statements.track', 'none', true) FROM pg_roles "
+                    "WHERE rolname = current_user AND rolsuper;")
         # DSN 에 options= 가 있으면 PGOPTIONS 의 timeout 이 무시되므로 세션에서 다시 지정
         for i, (name, val) in enumerate((("statement_timeout", pgexec.STATEMENT_TIMEOUT),
                                          ("lock_timeout", pgexec.LOCK_TIMEOUT), ("search_path", self.search_path))):
@@ -537,13 +587,13 @@ class Explainer:
         for i, d in enumerate(ddls or []):
             variables[f"pgtune_d{i}"] = sqlguard.index_ddl(d)
             body += [f"SELECT '{mark}';", f"SELECT indexrelid FROM {self.hypopg}.hypopg_create_index(:'pgtune_d{i}');"]
-        if any(q.get("prepare") for q in queries):
-            body.append("SELECT set_config('plan_cache_mode', 'force_generic_plan', true);")
         for q in queries:
             if q.get("prepare"):      # $n 개수. 값은 NULL 로 넘기지만 일반 계획이라 쓰이지 않음 (PG12+)
-                body += [f"PREPARE {mark.lower()} AS {sqlguard.single_statement(q['sql'])}\n;", f"SELECT '{mark}';",
-                         f"EXPLAIN (VERBOSE, SETTINGS, FORMAT JSON) EXECUTE {mark.lower()}({', '.join(['NULL'] * q['prepare'])});",
-                         f"DEALLOCATE {mark.lower()};"]
+                # 파티션 프루닝을 켜 두면 NULL 로 넘긴 값 때문에 파티션이 전부 계획에서 빠진다
+                body += ["SET LOCAL plan_cache_mode = force_generic_plan;", "SET LOCAL enable_partition_pruning = off;",
+                         f"PREPARE {_PREPARED} AS {sqlguard.single_statement(q['sql'])}\n;", f"SELECT '{mark}';",
+                         f"EXPLAIN (VERBOSE, SETTINGS, FORMAT JSON) EXECUTE {_PREPARED}({', '.join(['NULL'] * q['prepare'])});",
+                         f"DEALLOCATE {_PREPARED};", "RESET enable_partition_pruning;", "RESET plan_cache_mode;"]
                 continue
             opts = "GENERIC_PLAN, " if q["generic"] else ""
             # 쿼리가 -- 주석으로 끝나도 ';' 가 먹히지 않게 줄바꿈
@@ -557,7 +607,7 @@ class Explainer:
         parts = out.split(mark)[1:]
         n = len(ddls or [])
         return ([json.loads(p[p.index("["):p.rindex("]") + 1])[0] for p in parts[n:n + len(queries)]],
-                [p.strip() for p in parts[:n]])
+                [p.split()[0] for p in parts[:n]])
 
     def can_hide(self) -> bool:
         """hypopg 1.4+ 의 hypopg_hide_index 를 쓸 수 있는지."""
@@ -1051,24 +1101,20 @@ def merge_static(cands: list) -> list:
 # ---------------------------------------------------------------------------
 # 전체 실행
 # ---------------------------------------------------------------------------
-def _diagnose(dsn: str, ex: Explainer, rows: list, ver: int) -> tuple:
+def _diagnose(dsn: str, ex: Explainer, rows: list) -> tuple:
     ok, skipped = [], []
     for rank, r in enumerate(rows, 1):
         r["rank"] = rank
         try:
             generic = has_params(r["query"])
-            if generic and ver < GENERIC_PLAN_MIN:
-                skipped.append((r, "generic_plan_unsupported",
-                                "값이 $n 으로 저장된 쿼리 — 일반 계획(GENERIC_PLAN)은 PG16 부터 지원. "
-                                "실제 값을 넣어 pgtune.py tune --sql \"...\" 로 진단"))
-                continue
             sql = sqlguard.single_statement(r["query"])
-            fixed = fix_typed_params(sql) if generic else sql
+            fixed = fix_typed_params(sql, ex.version()) if generic else sql
             notes = query_notes(r["query"], fixed != sql)
             limited = infer_limit(fixed, r["rows"], r["calls"]) if "limit_param" in notes else None
             if limited:
                 fixed = limited
                 notes[notes.index("limit_param")] = "limit_inferred"
+            fixed = compact_params(fixed)      # 계획에 나오는 $n 과 쿼리의 $n 을 같게
             q = {"sql": fixed, "generic": generic and has_params(fixed)}
             root = ex.run([q])[0][0]
         except (RuntimeError, ValueError) as e:
@@ -1211,7 +1257,7 @@ def run(dsn: str, db: str | None = None, top: int = 20, sort: str = "total", min
     data = fetch_top(dsn, target, top, sort, min_calls)
     hypo = verifier.hypopg_schema(tdsn)
     ex = Explainer(tdsn, search_path, hypo)
-    ok, skipped = _diagnose(tdsn, ex, data["rows"], info["num"])
+    ok, skipped = _diagnose(tdsn, ex, data["rows"])
     tables = fetch_tables(tdsn, sorted({r for q in ok for r in q["rels"]} | {c["rel"] for q in ok for c in q["cands"]}))
     lift_partitions(ok, tables)
     missing = {c["rel"] for q in ok for c in q["cands"]} - set(tables)

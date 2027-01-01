@@ -27,7 +27,7 @@ python3 pgtune.py --help          # 설치 없이 실행
 pip3 install .                    # 또는 설치 → pgtune 명령
 ```
 
-테스트한 대상 DB: PostgreSQL 13 ~ 19 (기준 18). 변경 이력은 [CHANGELOG.md](CHANGELOG.md).
+지원 대상 DB: **PostgreSQL 13 ~ 19** (개발 기준 18). 더 낮은 버전은 이유를 알리고 중단하고, 더 높은 버전은 경고 후 진행합니다. 변경 이력은 [CHANGELOG.md](CHANGELOG.md).
 
 대상 DB 준비 (없으면 해당 단계만 "검증 불가" 로 표시되고 나머지는 동작)
 
@@ -79,8 +79,8 @@ python3 pgtune.py workload --dsn "..." --format json --no-log > result.json
 
 | 대상 PG | 동작 |
 |---|---|
-| 16 이상 | `EXPLAIN (GENERIC_PLAN)` 으로 값 입력 없이 진단 |
-| 15 이하 | 건너뛰고 이유 표시. 실제 값을 넣어 `tune --sql "..."` 로 진단 |
+| 16 ~ 19 | `EXPLAIN (GENERIC_PLAN)` 으로 값 입력 없이 진단 |
+| 13 ~ 15 | 위 옵션이 없어 `PREPARE` + `plan_cache_mode = force_generic_plan` 으로 같은 일반 계획을 구해 진단 |
 
 **인덱스를 묶는 방법**
 
@@ -130,6 +130,7 @@ python3 pgtune.py workload --dsn "..." --format json --no-log > result.json
 - `LIMIT $1` 은 호출마다 반환 행 수가 같을 때만 실제 값으로 바꿔 진단합니다. 아니면 플래너가 전체의 10% 를 읽는다고 가정합니다 (해당 쿼리에 표시)
 - PG18 부터 `IN (1,2,3)` 은 목록이 하나로 합쳐져 저장되어 cost 가 실제보다 낮게 나올 수 있습니다 (해당 쿼리에 표시)
 - DELETE, VACUUM, WAL 증가와 `WITH` / 트리거 / 함수 안의 쓰기는 부담에 넣지 않습니다. 인덱스 크기는 표시만 합니다
+- superuser 로 실행하면 pgtune 의 EXPLAIN 은 pg_stat_statements 에 남지 않습니다. 일반 계정이면 진단한 쿼리마다 몇 개씩 남습니다 (반복 실행해도 늘지 않음). PG15 이하에서는 그 안에 드문 값 확인에 쓴 실제 값이 포함될 수 있습니다
 - UPDATE / DELETE 는 EXPLAIN 만 해도 그 테이블의 쓰기 권한이 필요합니다. 읽기 전용 계정이면 건너뛰고 이유를 표시합니다
 
 JSON 형식은 [docs/workload_json.md](docs/workload_json.md).

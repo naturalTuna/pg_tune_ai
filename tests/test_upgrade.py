@@ -91,6 +91,10 @@ CREATE EXTENSION pg_stat_statements; CREATE SCHEMA app;
 CREATE TABLE app.t (id int PRIMARY KEY, a int, d timestamp) WITH (autovacuum_enabled = off);
 INSERT INTO app.t SELECT g, g % 5000, timestamp '2024-01-01' + g * interval '1 minute' FROM generate_series(1, 50000) g;
 CREATE INDEX t_a ON app.t (a); ANALYZE app.t;
+CREATE TABLE app.p (d date, v int) PARTITION BY RANGE (d);
+CREATE TABLE app.p1 PARTITION OF app.p FOR VALUES FROM ('2024-01-01') TO ('2024-07-01');
+CREATE TABLE app.p2 PARTITION OF app.p FOR VALUES FROM ('2024-07-01') TO ('2025-01-01');
+INSERT INTO app.p SELECT date '2024-01-01' + g % 360, g FROM generate_series(1, 5000) g; ANALYZE app.p;
 CREATE FUNCTION app.oldfn(int) RETURNS int LANGUAGE sql IMMUTABLE AS 'SELECT $1';
 SELECT pg_stat_statements_reset();""")
         cls.work = ["SELECT * FROM app.t WHERE a = 5", "SELECT * FROM app.t WHERE id = app.oldfn(5)",
@@ -128,9 +132,15 @@ SELECT pg_stat_statements_reset();""")
         if workload.server_info(self.dsn)["num"] < 160000:
             return
         ex = workload.Explainer(self.dsn)
-        sql = "SELECT * FROM app.t WHERE a = $1 AND id > $2"
-        a, b = (ex.run([dict(q, sql=sql)])[0][0]["Plan"] for q in ({"generic": True}, {"generic": False, "prepare": 2}))
-        self.assertEqual(a, b)
+        for sql in ("SELECT * FROM app.t WHERE a = $1 AND id > $2", "SELECT count(*) FROM app.p WHERE d = $1 AND v > $2"):
+            a, b = (ex.run([dict(q, sql=sql)])[0][0]["Plan"] for q in ({"generic": True}, {"generic": False, "prepare": 2}))
+            self.assertEqual(a, b)
+
+    def test_1_partitions_kept(self):
+        """값을 NULL 로 넘겨도 파티션이 계획에서 사라지지 않아야 한다 (모든 버전)."""
+        root = workload.Explainer(self.dsn).run([{"sql": "SELECT * FROM app.p WHERE d = $1", "prepare": 1}])[0][0]
+        rels = {n.get("Relation Name") for n in u.analyzer.walk(root["Plan"])}
+        self.assertLessEqual({"p1", "p2"}, rels)
 
     def test_2_no_change(self):
         r = json.loads(self.cli("compare", "--before", self.before, "--dsn", self.dsn, "--no-log", "--format", "json"))

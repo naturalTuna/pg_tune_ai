@@ -351,6 +351,10 @@ def main() -> int:
     args = build_parser().parse_args()
     pgexec.set_timeouts(args.statement_timeout, args.lock_timeout)
     try:
+        if getattr(args, "dsn", None):
+            warn = workload.check_version(workload.server_info(args.dsn)["num"])
+            if warn:
+                print(f"⚠ {warn}", file=sys.stderr)
         return args.func(args)
     except Exception as e:
         print(f"오류: {e}", file=sys.stderr)
