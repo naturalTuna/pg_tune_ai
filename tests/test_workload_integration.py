@@ -153,6 +153,7 @@ class WorkloadTest(unittest.TestCase):
         keys |= {k for q in r["queries"] for s in q["skew"] for k in s["by_value"] or {}}
         keys |= {k for x in r["statistics"] for k in x} | {k for x in r["statistics"] for q in x["queries"] for k in q}
         keys |= {k for n in r["cleanup"]["nodes"] for k in n}
+        keys |= {k for x in r["special_indexes"] + r["partitioning"] for k in x}
         keys |= {k for x in r["indexes"] for q in x["queries"] for k in q}
         self.assertEqual([k for k in sorted(keys) if f"`{k}`" not in doc], [])     # 문서에 없는 필드
 

@@ -8,7 +8,8 @@
 | 종료 코드 | `0` 성공 (추천이 없거나 건너뛴 쿼리가 있어도 0), `1` 실패, `2` 옵션이 잘못됨 |
 | JSON 필드 | 없애거나 뜻을 바꾸지 않음. 추가는 있으므로 모르는 필드는 무시할 것 |
 | stdout / stderr | 결과는 stdout, 경고와 오류와 로그 경로는 stderr. JSON 이면 stdout 에는 JSON 만 |
-| snapshot 파일 | 1.x 에서 만든 파일은 이후 1.x 의 `compare` 로 읽을 수 있음 |
+| snapshot / capture 파일 | 1.x 에서 만든 파일은 이후 1.x 의 `compare` / `trend` 로 읽을 수 있음 |
+| 규칙 파일 | 1.x 에서 만든 파일은 이후 1.x 에서 읽을 수 있음. 기본값은 바뀔 수 있음 |
 | 대상 DB | 읽기만 함. `--analyze` 를 직접 지정할 때만 쿼리를 실행하고 항상 ROLLBACK |
 | PostgreSQL 지원 범위 | 13 ~ 19. 지원 종료된 버전을 뺄 때는 CHANGELOG 에 적음 |
 

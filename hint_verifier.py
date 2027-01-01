@@ -16,9 +16,11 @@ hint_verifier.py  —  실행계획 대안 / 설정 실험 (pg_hint_plan, SET)
 """
 
 from __future__ import annotations
+import json
 from dataclasses import dataclass, asdict, field
 from typing import Optional
 
+import advice
 import analyzer
 
 HINT_PREFIX = "LOAD 'pg_hint_plan';\nSET pg_hint_plan.enable_hint = on;"
@@ -81,7 +83,7 @@ def _cost(root: dict) -> float:
 
 def _verdict(applied, changed, cb, ca, mb, ma, analyze) -> str:
     if not applied:
-        return "힌트 미적용 (플래너가 이 방식을 쓸 수 없는 조건 / 별칭 불일치)"
+        return "적용되지 않음 (플래너가 이 방식을 쓸 수 없는 조건 / 별칭 불일치)"
     if not changed:
         return "플랜 변화 없음"
     if analyze and mb and ma is not None:
@@ -112,6 +114,17 @@ def run_hint(dsn: str, sql: str, exp: dict, base: dict, analyze: bool) -> Experi
         {"reason": exp.get("reason", ""),
          "plan_before": [s[0] for s in signature(bp)][:8],
          "plan_after": [s[0] for s in signature(ap)][:8]})
+
+
+def run_advice(dsn: str, sql: str, text: str, exp: dict, base: dict, analyze: bool) -> ExperimentResult:
+    """PG19 pg_plan_advice. 적용됐는지는 EXPLAIN 이 알려 준다."""
+    root = analyzer.explain_json(dsn, sql, analyze, prefix=advice.LOAD + "\n" + advice.set_sql(text))
+    sb, sa = signature(base["Plan"]), signature(root["Plan"])
+    ok = advice.applied(root)
+    cb, ca, mb, ma = _cost(base), _cost(root), _ms(base), _ms(root)
+    return ExperimentResult("hint", text, exp["target"], ok, sb != sa, cb, ca, mb, ma, _verdict(ok, sb != sa, cb, ca, mb, ma, analyze),
+                            {"reason": exp.get("reason", ""), "plan_before": [s[0] for s in sb][:8], "plan_after": [s[0] for s in sa][:8],
+                             "feedback": [f"{a}: {s}" for a, s in advice.feedback(root)]})
 
 
 def setting_experiments(res: dict, cur: dict) -> list:
@@ -159,12 +172,41 @@ WHERE i.indrelid = to_regclass(:'rel');""", {"rel": rel})
         return set()
 
 
+def indexes_on(dsn: str, rel: str, cols: list) -> list:
+    """rel 의 인덱스 중 선두 컬럼이 cols 에 있는 것의 이름."""
+    try:
+        return analyzer.run_psql(dsn, """
+SELECT format('%I.%I', n.nspname, c.relname) FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0]
+WHERE i.indrelid = to_regclass(:'rel') AND i.indisvalid AND a.attname IN (SELECT json_array_elements_text(:'cols'::json)) ORDER BY 1;""",
+                                 {"rel": rel, "cols": json.dumps(cols)}).split("\n")[:-1]
+    except RuntimeError:
+        return []
+
+
 def run_all(dsn: str, sql: str, res: dict, base: dict, analyze: bool, use_hint: bool = True) -> dict:
-    out = {"hint_available": None, "hint_message": "", "results": []}
+    out = {"hint_available": None, "hint_message": "", "hint_backend": None, "results": []}
     if use_hint and res.get("hint_experiments"):
-        ok, msg = hint_available(dsn)
-        out["hint_available"], out["hint_message"] = ok, msg
+        num = int(analyzer.run_psql(dsn, "SELECT current_setting('server_version_num');"))
+        ok, msg = advice.available(dsn, num) if num >= advice.PG_MIN else (False, "")
         if ok:
+            out.update(hint_available=True, hint_backend="pg_plan_advice")
+            for exp in res["hint_experiments"]:
+                ex = exp.get("extra") or {}
+                idx = indexes_on(dsn, ex.get("rel", ""), ex.get("cols", [])) if ex.get("need_index") else []
+                if ex.get("need_index") and not idx:
+                    continue
+                for text in advice.from_experiment(exp, idx):
+                    try:
+                        out["results"].append(asdict(run_advice(dsn, sql, text, exp, base, analyze)))
+                    except RuntimeError as e:
+                        out["results"].append({"kind": "hint", "label": text, "target": exp["target"],
+                                               "applied": False, "verdict": "실험 실패: " + str(e).splitlines()[-1]})
+        else:
+            ok, why = hint_available(dsn)
+            out["hint_available"], out["hint_message"] = ok, why if not msg else f"{msg} / {why}"
+            out["hint_backend"] = "pg_hint_plan" if ok else None
+        if ok and out["hint_backend"] == "pg_hint_plan":
             for exp in res["hint_experiments"]:
                 ex = exp.get("extra") or {}
                 if ex.get("need_index"):
@@ -187,7 +229,7 @@ def run_all(dsn: str, sql: str, res: dict, base: dict, analyze: bool, use_hint: 
 
 
 def format_results(out: dict, analyze: bool) -> str:
-    lines = ["=== 실행계획 대안 / 설정 실험 (pg_hint_plan · SET) ==="]
+    lines = [f"=== 실행계획 대안 / 설정 실험 ({out.get('hint_backend') or 'pg_hint_plan'} · SET) ==="]
     if out.get("hint_available") is False:
         lines.append(f"  ⚠ 힌트 실험 불가: {out.get('hint_message')}")
     if not out.get("results"):
@@ -197,7 +239,7 @@ def format_results(out: dict, analyze: bool) -> str:
     mode = "실측(ANALYZE)" if analyze else "추정 cost"
     lines.append(f"  비교 기준: {mode}")
     for r in out["results"]:
-        lab = f"/*+ {r['label']} */" if r["kind"] == "hint" else r["label"]
+        lab = f"/*+ {r['label']} */" if r["kind"] == "hint" and out.get("hint_backend") != "pg_plan_advice" else r["label"]
         lines.append(f"  {lab}")
         lines.append(f"      {r.get('target', '')}")
         if "cost_before" in r and r.get("applied"):

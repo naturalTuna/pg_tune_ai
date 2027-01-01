@@ -20,6 +20,7 @@ from dataclasses import dataclass, asdict, field
 from typing import Iterator, Optional
 
 import pgexec
+import rules
 import sqlguard
 from sqlguard import quote_ident, unquote_ident
 
@@ -274,6 +275,11 @@ def _col_sql(c: str) -> str:
     return quote_ident(base) + c[len(base):]
 
 
+# 판단 기준 (규칙 파일로 바꿀 수 있음)
+T = {"bad_estimate_ratio": 10, "bad_estimate_rows": 100, "seq_scan_rows": 1000, "index_filter_rows": 1000, "nested_loop_loops": 1000,
+     "sort_rows": 1000, "heap_fetches": 1000, "subplan_loops": 1000, "cache_read_blocks": 10000}
+
+
 # ---------------------------------------------------------------------------
 # 규칙 (node, parent, ctx) -> Finding | None
 # ---------------------------------------------------------------------------
@@ -284,7 +290,7 @@ def rule_bad_estimate(node, parent, ctx):
     act = max(node.get("Actual Rows", 0), 0)
     lo, hi = max(min(est, act), 1), max(est, act, 1)
     ratio = hi / lo
-    if ratio < 10 or hi < 100:
+    if ratio < T["bad_estimate_ratio"] or hi < T["bad_estimate_rows"]:
         return None
     return Finding(
         "bad_estimate", "high" if ratio >= 100 else "medium", node["Node Type"], rel_label(node),
@@ -295,7 +301,7 @@ def rule_bad_estimate(node, parent, ctx):
         "통계 오차로 조인 방식이 잘못 선택됐는지는 아래 힌트 실험(Rows 보정)으로 확인.")
 
 
-def rule_seq_scan_inefficient(node, parent, ctx, min_rows=1000):
+def rule_seq_scan_inefficient(node, parent, ctx):
     if node.get("Node Type") not in ("Seq Scan", "Parallel Seq Scan") or "Filter" not in node:
         return None
     if "Actual Rows" in node:
@@ -305,7 +311,7 @@ def rule_seq_scan_inefficient(node, parent, ctx, min_rows=1000):
         kept = int(node.get("Plan Rows", 0))
         removed = max(ctx.get("reltuples", {}).get(qual_rel(node) or "", 0) - kept, 0)
     scanned = removed + kept
-    if scanned < min_rows or removed <= kept * 2:
+    if scanned < T["seq_scan_rows"] or removed <= kept * 2:
         return None
     return Finding(
         "seq_scan_inefficient", "medium", node["Node Type"], qual_rel(node),
@@ -396,7 +402,7 @@ def rule_or_condition(node, parent, ctx):
         "OR 양쪽 컬럼에 각각 인덱스가 있으면 BitmapOr 로 풀림. 안 되면 UNION ALL 로 분리 검토.")
 
 
-def rule_index_filter_removed(node, parent, ctx, min_rows=1000):
+def rule_index_filter_removed(node, parent, ctx):
     """인덱스는 탔지만 인덱스 조건 뒤 Filter 로 대부분 버림 → 복합 인덱스 후보."""
     if node.get("Node Type") not in ("Index Scan", "Index Only Scan", "Bitmap Heap Scan"):
         return None
@@ -404,7 +410,7 @@ def rule_index_filter_removed(node, parent, ctx, min_rows=1000):
         return None
     removed = rows_total(node, "Rows Removed by Filter")
     kept = rows_total(node, "Actual Rows")
-    if removed < min_rows or removed <= kept * 2:
+    if removed < T["index_filter_rows"] or removed <= kept * 2:
         return None
     cond = node.get("Index Cond") or node.get("Recheck Cond") or ""
     return Finding(
@@ -423,7 +429,7 @@ def rule_nested_loop_many(node, parent, ctx):
         loops = inner.get("Actual Loops", 1)
     else:
         loops = int(outer.get("Plan Rows", 0))
-    if loops < 1000:
+    if loops < T["nested_loop_loops"]:
         return None
     inner_scan = inner
     while inner_scan.get("Node Type") in ("Materialize", "Memoize") and inner_scan.get("Plans"):
@@ -465,7 +471,7 @@ def rule_sort_for_limit(node, parent, ctx):
         rows_in = rows_total(child, "Actual Rows")
     else:
         rows_in = int(child.get("Plan Rows", 0)) * max(1 + int(sort.get("Workers Planned", 0) or 0), 1)
-    if rows_in < 1000:
+    if rows_in < T["sort_rows"]:
         return None
     # 이미 인덱스로 찾는 중이면(Bitmap Heap Scan) = 조건이 Filter 가 아니라 Recheck Cond 에 있음
     cond = " AND ".join(c for c in (child.get("Recheck Cond"), child.get("Filter")) if c)
@@ -510,11 +516,11 @@ def rule_lossy_bitmap(node, parent, ctx):
         "work_mem 이 부족해 블록 단위로 뭉개짐 → work_mem 상향.")
 
 
-def rule_heap_fetches(node, parent, ctx, threshold=1000):
+def rule_heap_fetches(node, parent, ctx):
     if node.get("Node Type") != "Index Only Scan":
         return None
     f = node.get("Heap Fetches", 0)
-    if f < threshold:
+    if f < T["heap_fetches"]:
         return None
     return Finding(
         "high_heap_fetches", "low", "Index Only Scan", qual_rel(node),
@@ -526,7 +532,7 @@ def rule_subplan_loops(node, parent, ctx):
     if node.get("Parent Relationship") != "SubPlan":
         return None
     loops = node.get("Actual Loops", 0)
-    if loops < 1000:
+    if loops < T["subplan_loops"]:
         return None
     return Finding(
         "correlated_subquery", "high" if loops >= 10000 else "medium", node["Node Type"], qual_rel(node),
@@ -535,10 +541,10 @@ def rule_subplan_loops(node, parent, ctx):
         "JOIN 또는 EXISTS / LATERAL 로 재작성 검토. 서브쿼리 조건 컬럼 인덱스 확인.")
 
 
-def rule_low_cache_hit(node, parent, ctx, min_blocks=10000):
+def rule_low_cache_hit(node, parent, ctx):
     hit = node.get("Shared Hit Blocks", 0)
     read = node.get("Shared Read Blocks", 0)
-    if read < min_blocks or read <= hit:
+    if read < T["cache_read_blocks"] or read <= hit:
         return None
     ratio = hit / max(hit + read, 1)
     return Finding(
@@ -554,6 +560,11 @@ RULES = [
     rule_sort_for_limit, rule_sort_spill, rule_hash_spill, rule_lossy_bitmap, rule_heap_fetches,
     rule_subplan_loops, rule_low_cache_hit,
 ]
+
+RULE_NAMES = ("bad_estimate", "correlated_subquery", "function_on_column", "hash_spill_to_disk", "high_heap_fetches",
+              "implicit_cast_on_column", "index_then_filter", "jit_overhead", "like_leading_wildcard", "lossy_bitmap",
+              "low_cache_hit", "nested_loop_many_loops", "or_condition_seq_scan", "planning_heavy",
+              "seq_scan_inefficient", "sort_for_limit", "sort_spill_to_disk")
 
 
 def root_findings(root: dict) -> list:
@@ -723,8 +734,8 @@ def derive_hint_experiments(findings: list, root_plan: dict) -> list:
         ev = f.evidence
         if f.rule == "nested_loop_many_loops" and len(ev.get("aliases", [])) >= 2:
             al = " ".join(ev["aliases"])
-            add(f"HashJoin({al})", "Nested Loop → Hash Join", f.message, "Hash Join")
-            add(f"MergeJoin({al})", "Nested Loop → Merge Join", f.message, "Merge Join")
+            add(f"HashJoin({al})", "Nested Loop → Hash Join", f.message, "Hash Join", inner=ev.get("inner_alias"))
+            add(f"MergeJoin({al})", "Nested Loop → Merge Join", f.message, "Merge Join", inner=ev.get("inner_alias"))
         elif f.rule in ("seq_scan_inefficient", "sort_for_limit") and ev.get("alias"):
             a = ev["alias"]
             cols = [c for c in extract_filter_columns(ev.get("filter")) + [k.split()[0] for k in ev.get("sort_key", [])]
@@ -807,12 +818,14 @@ def analyze_plan(root: dict, dsn: Optional[str] = None, generic: bool = False) -
             r = rule(node, parent, ctx)
             if r:
                 findings.append(r)
+        for r, text in rules.custom(node):
+            findings.append(Finding(r["id"], r["severity"], node["Node Type"], qual_rel(node) or rel_label(node), text, {}, r["suggestion"]))
         if "Actual Total Time" in node:
             hotspots.append({
                 "node_type": node["Node Type"], "relation": qual_rel(node) or rel_label(node),
                 "exclusive_ms": round(exclusive_time(node), 2), "total_ms": round(total_time(node), 2),
                 "rows": int(node.get("Actual Rows", 0) * node.get("Actual Loops", 1))})
-    findings = dedupe_findings(findings)
+    findings = dedupe_findings([f for f in findings if f.rule not in rules.disabled])
     findings = collapse_partitions(findings, dsn, generic)
     findings.sort(key=lambda f: SEVERITY_ORDER.get(f.severity, 9))
     hotspots.sort(key=lambda h: h["exclusive_ms"], reverse=True)
@@ -858,7 +871,7 @@ def format_report(res: dict) -> str:
         for c in res["index_candidates"]:
             out += [f"  {c['ddl']};", f"      근거: {c['reason']}"]
     if res.get("hint_experiments"):
-        out += ["", "=== 실행계획 대안 (pg_hint_plan 실험 대상) ==="]
+        out += ["", "=== 실행계획 대안 (실험 대상, pg_hint_plan 문법) ==="]
         for h in res["hint_experiments"]:
             out.append(f"  /*+ {h['hint']} */   {h['target']}")
     return "\n".join(out)

@@ -12,12 +12,18 @@ pgtune.py  —  규칙 기반 PostgreSQL 쿼리 튜닝 (AI 없음, 표준 라이
   compare      저장한 계획과 신버전의 계획 비교 → 바뀐 쿼리만 표시
   plan-log     auto_explain 로그의 실제 계획 진단 (DB 접속 없이도 됨)
   effect       추천을 적용하기 전과 후의 실제 실행시간 비교
+  rewrite      쿼리 모양의 문제를 찾고, 고친 쿼리의 cost 비교
+  script       추천을 적용용 / 되돌리기용 SQL 파일로 (실행하지 않음)
+  capture      지금의 통계를 파일로 저장 (cron 용)
+  trend        저장한 파일들로 느려진 쿼리 / 새 쿼리 / 커진 테이블 비교
   report       위 명령들의 JSON 을 모아 HTML 리포트 파일 하나로 만들기
   analyze      진단만 (규칙 + 핫스팟 + 후보 목록)
   verify       인덱스 1개를 hypopg 로 검증
   hint         힌트 1개를 pg_hint_plan 으로 실험 (예: --hint "HashJoin(a b)")
   stats        쿼리에 쓰인 테이블 통계 / vacuum 상태
   index-check  DB 전체 인덱스 점검 (미사용 / 중복 / 비대)
+  rules        판단 기준과 규칙 보기 / 규칙 파일 확인
+  health       DB 전체 상태 점검 (VACUUM / 외래키 / 시퀀스 / 설정 / 복제 슬롯 등)
 
   예)
     python3 pgtune.py tune --dsn "host=... dbname=app user=postgres" --sql "SELECT ..."
@@ -33,14 +39,18 @@ pgtune.py  —  규칙 기반 PostgreSQL 쿼리 튜닝 (AI 없음, 표준 라이
 from __future__ import annotations
 import argparse
 import json
+import os
 import re
 import sys
 from dataclasses import asdict
 from datetime import datetime, timezone
 
+import advice
 import analyzer
+import applyscript
 import effect
 import extstats
+import health
 import htmlreport
 import verifier
 import hint_verifier
@@ -49,18 +59,21 @@ import index_check
 import tunelog
 import pgexec
 import planlog
+import rewrite
+import rules
+import trend
 import upgrade
 import workload
 
 
-VERSION = "1.1.0"          # setup.py, manifest.json 과 같아야 함 (테스트로 확인)
+VERSION = "1.5.0"          # setup.py, manifest.json 과 같아야 함 (테스트로 확인)
 SCHEMA_VERSION = 1         # tune / analyze / verify / hint / stats / index-check 의 JSON. docs/json.md
 
 
 def _print_json(command: str, body: dict) -> None:
     """모든 명령의 JSON 은 schema_version, command, generated_at 으로 시작한다."""
     head = {"schema_version": SCHEMA_VERSION, "command": command,
-            "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+            "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "rules": rules.loaded}
     print(json.dumps({**head, **body}, ensure_ascii=False, indent=2, default=str))
 
 
@@ -131,6 +144,10 @@ def _summary(res, stats, verified, exps, ext=()) -> list:
             recs.append(("설정", f"{r['label']}  — {r['verdict']}  (세션 / 해당 쿼리 단위 적용 권장)"))
     for r in exps.get("results", []):
         if r.get("kind") == "hint" and str(r.get("verdict", "")).startswith(("✅", "추정 비용 감소")):
+            if exps.get("hint_backend") == "pg_plan_advice":
+                recs.append(("계획 고정(최후 수단)", f"{r['label']} — {r['verdict']}. 위의 인덱스/통계 조치로 해결 안 될 때만. "
+                                              f"{advice.how_to_apply(r['label'])}"))
+                continue
             recs.append(("힌트(최후 수단)",
                          f"/*+ {r['label']} */ — {r['verdict']}. 위의 인덱스/통계 조치로 해결 안 될 때만 "
                          f"쿼리 앞에 주석으로 적용 (pg_hint_plan 이 shared_preload_libraries 에 있어야 함)"))
@@ -209,6 +226,20 @@ def cmd_verify(a) -> int:
 
 
 def cmd_hint(a) -> int:
+    if a.advice:
+        ok, msg = advice.available(a.dsn, workload.server_info(a.dsn)["num"])
+        if not ok:
+            print(f"pg_plan_advice 사용 불가: {msg}", file=sys.stderr)
+            return 1
+        base = analyzer.explain_json(a.dsn, a.sql, a.analyze)
+        r = hint_verifier.run_advice(a.dsn, a.sql, a.advice, {"target": "사용자 지정 advice"}, base, a.analyze)
+        out = {"hint_available": True, "hint_backend": "pg_plan_advice", "results": [asdict(r)]}
+        if a.format == "json":
+            _print_json("hint", out)
+        else:
+            print(hint_verifier.format_results(out, a.analyze))
+            print("\n".join(f"      {x}" for x in r.detail["feedback"]))
+        return 0
     ok, msg = hint_verifier.hint_available(a.dsn)
     if not ok:
         print(f"pg_hint_plan 사용 불가: {msg}", file=sys.stderr)
@@ -216,7 +247,7 @@ def cmd_hint(a) -> int:
     base = analyzer.explain_json(a.dsn, a.sql, a.analyze)
     r = hint_verifier.run_hint(a.dsn, a.sql, {"hint": a.hint, "target": "사용자 지정 힌트",
                                                "expect": a.expect or ""}, base, a.analyze)
-    out = {"hint_available": True, "results": [asdict(r)]}
+    out = {"hint_available": True, "hint_backend": "pg_hint_plan", "results": [asdict(r)]}
     if a.format == "json":
         _print_json("hint", out)
     else:
@@ -242,6 +273,25 @@ def cmd_index_check(a) -> int:
         _print_json("index-check", {"database": info["db"], "server_version": info["version"], **r})
     else:
         print(index_check.format_report(r["issues"]))
+    return 0
+
+
+def _ram(s: str) -> int:
+    try:
+        return health.parse_size(s)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(str(e))
+
+
+def cmd_health(a) -> int:
+    r = health.run(a.dsn, a.ram, a.only)
+    report = health.format_report(r)
+    if a.format == "json":
+        _print_json("health", r)
+    else:
+        print(report)
+    if not a.no_log:
+        tunelog.write("health", r["database"], report, dsn=a.dsn)
     return 0
 
 
@@ -275,6 +325,10 @@ def cmd_compare(a) -> int:
         sp = a.search_path if a.search_path is not None else before.get("search_path")
         after = upgrade.snapshot(a.dsn, a.db, search_path=sp, queries=before["queries"])
     r = upgrade.compare(before, after)
+    if a.dsn:
+        db = after["database"]
+        upgrade.restore_plans(workload.db_dsn(a.dsn, db) if db != workload.server_info(a.dsn)["db"] else a.dsn,
+                              after["search_path"], before, r)
     report = upgrade.format_report(r, a.all)
     print(json.dumps(r, ensure_ascii=False, indent=2) if a.format == "json" else report)
     if not a.no_log:
@@ -306,6 +360,57 @@ def cmd_effect(a) -> int:
     return 0
 
 
+def cmd_rewrite(a) -> int:
+    r = rewrite.run(a.dsn, a.sql, a.db, a.top, a.sort, a.min_calls, a.search_path)
+    if a.format == "json":
+        _print_json("rewrite", r)
+    else:
+        print(rewrite.format_report(r))
+    return 0
+
+
+def cmd_script(a) -> int:
+    for f in applyscript.write(a.input, a.out, a.index, a.with_cleanup, a.force):
+        print(f"저장: {f}")
+    return 0
+
+
+def cmd_capture(a) -> int:
+    d = trend.capture(a.dsn, a.db)
+    print(f"저장: {trend.save(d, a.dir)} (쿼리 {len(d['queries'])}개, 테이블 {len(d['tables'])}개)")
+    return 0
+
+
+def cmd_trend(a) -> int:
+    r = trend.compare(*([trend.load(p) for p in a.file] if a.file else trend.pick(a.dir, a.db)))
+    if a.format == "json":
+        _print_json("trend", r)
+    else:
+        print(trend.format_report(r))
+    return 0
+
+
+def cmd_rules(a) -> int:
+    if a.dump:
+        print(json.dumps(rules.dump(), ensure_ascii=False, indent=2))
+        return 0
+    if a.check:
+        rules.load(a.check)
+    if rules.loaded:
+        print(f"규칙 파일 {rules.loaded['file']} (version {rules.loaded['version'] or '없음'})\nsha256 {rules.loaded['sha256']}\n")
+    base = rules.defaults()
+    print("=== 기준값 (* 는 규칙 파일이 바꾼 것) ===")
+    for k, v in rules.current().items():
+        print(f"{'*' if v != base[k] else ' '} {k} = {v}" + (f" (기본 {base[k]})" if v != base[k] else "") + f"   {rules.THRESHOLDS[k][3]}")
+    print("\n=== 끌 수 있는 규칙 ===")
+    print("  " + ", ".join(sorted(rules.known_rules())))
+    if rules.disabled:
+        print("  꺼진 규칙: " + ", ".join(sorted(rules.disabled)))
+    for r in rules.plan_rules:
+        print(f"  추가된 규칙: {r['id']} ({r['severity']}) {r['message']}")
+    return 0
+
+
 def cmd_report(a) -> int:
     htmlreport.write(a.input, a.out, a.title, a.author, a.force)
     print(f"저장: {a.out}")
@@ -331,6 +436,7 @@ def build_parser():
     p.add_argument("--version", action="version", version=f"pgtune {VERSION}")
     p.add_argument("--statement-timeout", help="모든 쿼리 statement_timeout (기본 5min, 예: 30s)")
     p.add_argument("--lock-timeout", help="lock_timeout (기본 5s)")
+    p.add_argument("--rules", help="규칙 파일 (기준값 변경, 규칙 끄기 / 추가). 환경변수 PGTUNE_RULES 로도 지정")
     sub = p.add_subparsers(dest="command", required=True)
 
     def common(sp, need_sql=True, need_dsn=True):
@@ -363,7 +469,7 @@ def build_parser():
     w.add_argument("--min-calls", type=_positive, default=10, help="이 횟수 이상 호출된 쿼리만 (기본 10)")
     w.add_argument("--db", help="진단할 DB (기본: 접속한 DB). pg_stat_statements 는 접속한 DB 에서 읽음")
     w.add_argument("--search-path", help="스키마를 생략한 쿼리를 해석할 search_path (예: app,public)")
-    w.add_argument("--write-cost-us", type=_non_negative, default=workload.WRITE_COST_US,
+    w.add_argument("--write-cost-us", type=_non_negative, 
                    help="인덱스 1개가 쓰기 1행에 더하는 시간 가정, 마이크로초 (기본 10, 0 이면 쓰기 부담 무시)")
     w.add_argument("--node", action="append", help=node_help)
     w.add_argument("--no-log", action="store_true")
@@ -401,7 +507,7 @@ def build_parser():
     pl.add_argument("--min-ms", type=_non_negative, default=0, help="이보다 빠른 실행은 무시 (기본 0)")
     pl.add_argument("--log-db", help="이 DB 의 로그만 (csvlog / jsonlog 만 구분 가능)")
     pl.add_argument("--search-path", help="스키마를 생략한 쿼리를 해석할 search_path")
-    pl.add_argument("--write-cost-us", type=_non_negative, default=workload.WRITE_COST_US, help="workload 와 같음")
+    pl.add_argument("--write-cost-us", type=_non_negative, help="workload 와 같음")
     pl.add_argument("--format", choices=["text", "json"], default="text")
     pl.add_argument("--no-log", action="store_true")
     pl.set_defaults(func=cmd_plan_log)
@@ -415,12 +521,49 @@ def build_parser():
 
     rp = sub.add_parser("report", help="JSON 결과를 HTML 리포트 파일 하나로")
     rp.add_argument("--in", dest="input", required=True, action="append",
-                    help="workload / compare / effect / plan-log / index-check 의 JSON 파일. 여러 번 지정 가능")
+                    help="workload / compare / effect / plan-log / index-check / health / trend / rewrite 의 JSON 파일. 여러 번 지정 가능")
     rp.add_argument("--out", required=True, help="만들 HTML 파일 (권한 600)")
     rp.add_argument("--title", default="PostgreSQL 성능 점검 리포트")
     rp.add_argument("--author", default="", help="작성자 (표지에 표시)")
     rp.add_argument("--force", action="store_true", help="이미 있는 파일을 덮어씀")
     rp.set_defaults(func=cmd_report)
+
+    rw = sub.add_parser("rewrite", help="쿼리 모양의 문제를 찾고 고친 쿼리의 cost 비교")
+    common(rw, need_sql=False)
+    rw.add_argument("--sql", help="이 쿼리 하나만. 생략하면 pg_stat_statements 상위 쿼리")
+    rw.add_argument("--top", type=_positive, default=50, help="확인할 쿼리 수 (기본 50)")
+    rw.add_argument("--sort", choices=list(workload.SORTS), default="total")
+    rw.add_argument("--min-calls", type=_positive, default=10)
+    rw.add_argument("--db", help="대상 DB (기본: 접속한 DB)")
+    rw.add_argument("--search-path", help="스키마를 생략한 쿼리를 해석할 search_path")
+    rw.set_defaults(func=cmd_rewrite)
+
+    sc = sub.add_parser("script", help="추천을 적용용 / 되돌리기용 SQL 파일로")
+    sc.add_argument("--in", dest="input", required=True, help="workload --format json 으로 저장한 파일")
+    sc.add_argument("--out", required=True, help="만들 파일 (예: apply.sql → apply.sql, apply_rollback.sql)")
+    sc.add_argument("--index", type=_positive, action="append", help="이 번호의 추천만 (여러 번 지정 가능)")
+    sc.add_argument("--with-cleanup", action="store_true", help="기존 인덱스 삭제도 주석으로 넣음")
+    sc.add_argument("--force", action="store_true", help="이미 있는 파일을 덮어씀")
+    sc.set_defaults(func=cmd_script)
+
+    ca = sub.add_parser("capture", help="지금의 통계를 파일로 저장 (trend 용)")
+    ca.add_argument("--dsn", required=True)
+    ca.add_argument("--dir", required=True, help="저장할 디렉토리 (파일 권한 600)")
+    ca.add_argument("--db", help="대상 DB (기본: 접속한 DB)")
+    ca.set_defaults(func=cmd_capture)
+
+    tr = sub.add_parser("trend", help="capture 파일들로 기간 비교")
+    g = tr.add_mutually_exclusive_group(required=True)
+    g.add_argument("--dir", help="capture 로 저장한 디렉토리 (최근 3개 사용)")
+    g.add_argument("--file", nargs=3, metavar=("A", "B", "C"), help="비교할 파일 3개. A~B 구간과 B~C 구간을 비교")
+    tr.add_argument("--db", help="디렉토리에 여러 DB 가 섞여 있을 때")
+    tr.add_argument("--format", choices=["text", "json"], default="text")
+    tr.set_defaults(func=cmd_trend)
+
+    ru = sub.add_parser("rules", help="기준값과 규칙 보기 / 규칙 파일 확인")
+    ru.add_argument("--dump", action="store_true", help="지금 쓰는 값을 규칙 파일 형식으로 출력")
+    ru.add_argument("--check", help="규칙 파일이 맞는지 확인하고 달라지는 값 표시")
+    ru.set_defaults(func=cmd_rules)
 
     an = sub.add_parser("analyze", help="진단만")
     an.add_argument("--dsn"); an.add_argument("--sql"); an.add_argument("--plan-file")
@@ -432,7 +575,9 @@ def build_parser():
 
     h = sub.add_parser("hint", help="힌트 1개 pg_hint_plan 실험")
     common(h); analyze_opt(h)
-    h.add_argument("--hint", required=True, help='예: "HashJoin(o c)", "IndexScan(o)", "Leading(c o)"')
+    g = h.add_mutually_exclusive_group(required=True)
+    g.add_argument("--advice", help='PG19 이상의 pg_plan_advice. 예: "HASH_JOIN(c)", "INDEX_SCAN(o o_cid_idx)"')
+    g.add_argument("--hint", help='예: "HashJoin(o c)", "IndexScan(o)", "Leading(c o)"')
     h.add_argument("--expect", help="적용 확인용 노드 타입 (예: \"Hash Join\")")
     h.set_defaults(func=cmd_hint)
 
@@ -444,6 +589,13 @@ def build_parser():
     c.add_argument("--exact-bloat", action="store_true", help="pgstatindex 로 블로트 실측 (인덱스 전체 읽음)")
     c.add_argument("--node", action="append", help=node_help)
     c.set_defaults(func=cmd_index_check)
+
+    hc = sub.add_parser("health", help="DB 전체 상태 점검 (VACUUM / 외래키 / 시퀀스 / 설정 / 복제 슬롯 등)")
+    common(hc, need_sql=False)
+    hc.add_argument("--ram", type=_ram, help="서버 메모리 (예: 64GB). 권한이 있으면 서버에서 읽으므로 생략 가능")
+    hc.add_argument("--only", action="append", choices=list(health.CHECKS), help="이 분야만 점검 (여러 번 지정 가능)")
+    hc.add_argument("--no-log", action="store_true")
+    hc.set_defaults(func=cmd_health)
     return p
 
 
@@ -451,8 +603,12 @@ def main() -> int:
     args = build_parser().parse_args()
     pgexec.set_timeouts(args.statement_timeout, args.lock_timeout)
     try:
+        path = args.rules or os.environ.get("PGTUNE_RULES")
+        if path:
+            rules.load(path)
         if getattr(args, "dsn", None):
-            warn = workload.check_version(workload.server_info(args.dsn)["num"])
+            rules.server_num = workload.server_info(args.dsn)["num"]
+            warn = workload.check_version(rules.server_num)
             if warn:
                 print(f"⚠ {warn}", file=sys.stderr)
         return args.func(args)

@@ -54,6 +54,11 @@ pip3 install .                    # 또는 설치 → pgtune 명령
 | `verify` | 인덱스 1개를 hypopg 로 검증 |
 | `hint` | 힌트 1개를 pg_hint_plan 으로 실험 (`--hint "HashJoin(o c)"`) |
 | `stats` | 쿼리에 쓰인 테이블 통계 / vacuum 상태 |
+| `rewrite` | 쿼리 모양의 문제를 찾고, 고친 쿼리의 cost 비교 ([아래](#쿼리-고치기-rewrite)) |
+| `script` | 추천을 적용용 / 되돌리기용 SQL 파일로 ([아래](#적용-스크립트-script)) |
+| `capture` / `trend` | 통계를 주기적으로 저장하고 기간별로 비교 ([아래](#기간별-비교-capture--trend)) |
+| `rules` | 판단 기준과 규칙 보기 / 규칙 파일 확인 ([아래](#규칙-파일)) |
+| `health` | DB 전체 상태 점검: VACUUM, 외래키, 시퀀스, 설정, 복제 슬롯 ([아래](#db-상태-점검-health)) |
 | `index-check` | DB 전체 인덱스 점검 (미사용 / 중복 / INVALID / 큰 인덱스, `--exact-bloat` 실측) |
 
 공통 옵션: `--format json` (형식: [docs/json.md](docs/json.md)). 전역 `--version`, `--statement-timeout 30s`, `--lock-timeout 5s` (서브커맨드 앞에 지정)
@@ -97,7 +102,7 @@ python3 pgtune.py workload --dsn "..." --format json --no-log > result.json
 5. 고른 인덱스(와 지금 쓰이는 기존 인덱스)에 `INCLUDE` 를 붙여 보고, 원래 cost 의 5% 이상 더 줄 때만 붙입니다 (컬럼 4개, 평균 폭 합계 64 bytes 이하).
 6. 우선순위 = 절감 시간 - 쓰기 부담. 쓰기 부담이 더 크면 목록 아래로 내리고 ⚠ 를 붙입니다 (빼지는 않음).
 
-**추천하는 인덱스 종류** (모두 B-tree)
+**추천하는 인덱스 종류**
 
 | 종류 | 언제 | 예 |
 |---|---|---|
@@ -105,6 +110,19 @@ python3 pgtune.py workload --dsn "..." --format json --no-log > result.json
 | partial | `IS NULL`, `IS NOT NULL`, boolean 처럼 값이 고정된 조건이고 맞는 행이 절반 이하 | `(created_at) WHERE done_at IS NULL` |
 | INCLUDE | 테이블을 읽지 않아도 되게 할 수 있을 때. VACUUM 이 밀린 테이블은 효과가 작음 | `(kind) INCLUDE (amt)` |
 | 드문 값 partial | 값 쏠림이 있는 `=` 조건. 얼마나 자주 그 값으로 조회하는지 몰라 점수 없이 참고로만 표시 | `(st) WHERE st = '<드문 값>'` |
+
+B-tree 로 안 되는 조건은 따로 보여줍니다.
+
+| 종류 | 언제 | 검증 |
+|---|---|---|
+| BRIN | 추천된 B-tree 의 대안. 시간순으로 쌓이는 256MB 이상 테이블의 범위 조회 | hypopg |
+| GIN (`pg_trgm`) | `LIKE '%단어%'`, 정규식 | 미검증 |
+| GIN | `jsonb @>` / `?`, 배열 `@>` / `&&`, 전문 검색 `@@` | 미검증 |
+| GiST | 범위 타입 `&&` / `@>` | 미검증 |
+| B-tree (`text_pattern_ops`) | `LIKE '단어%'` (값이 보이는 `plan-log` 에서만) | hypopg |
+| 파티셔닝 | 20GB 이상이고 기간 조건 조회가 대부분이거나 오래된 행을 DELETE 로 지우는 테이블 | 근거 숫자만 표시 |
+
+미검증은 hypopg 가 지원하지 않는 종류입니다. 조건 모양과 맞는 행의 비율(5% 이하)로 고른 것이므로 테스트 환경에서 확인하세요.
 
 드문 값 partial 은 쿼리에 값이 직접 적혀 있거나 값별 계획(custom plan)을 쓸 때만 탑니다. 값을 바인드하는 prepared statement 가 일반 계획으로 굳으면 타지 않습니다.
 
@@ -184,6 +202,19 @@ python3 pgtune.py compare --before before.json --dsn "host=new dbname=app user=p
 - 파일에는 쿼리 원문이 들어 있습니다 (권한 600 으로 저장)
 - JSON 형식: [docs/compare_json.md](docs/compare_json.md)
 
+**나빠진 계획 되돌리기 (신버전이 PG19 이상일 때)**
+
+나빠진 쿼리는 구버전 계획을 PG19 의 `pg_plan_advice` 문법으로 옮겨 신버전에서 시험하고, 같은 계획이 되면 그 내용을 보여줍니다.
+
+```
+→ 급하면 구버전 계획으로 되돌릴 수 있음 (신버전에서 같은 계획이 되는 것을 확인, cost 4,981):
+    SET LOCAL pg_plan_advice.advice = 'JOIN_ORDER(o c) HASH_JOIN(c) SEQ_SCAN(o) ...';
+```
+
+- `LOAD` 권한(superuser)이나 `session_preload_libraries = 'pg_plan_advice'` 가 필요합니다
+- 쿼리를 고칠 수 없으면 `pg_stash_advice` 로 queryid 에 고정할 수 있습니다
+- cost 가 커졌어도 실제로는 빨라졌을 수 있으니 **시간을 먼저 비교**하세요. 데이터가 바뀌어도 계획이 고정되므로 임시 조치로만 쓰세요
+
 ### 적용 전후 비교 (`effect`)
 
 추정이 아니라 **운영 중 실제로 걸린 시간**을 비교합니다. 쿼리를 시험 실행하지 않습니다.
@@ -223,6 +254,65 @@ auto_explain.log_timing = off         # 그 부담을 줄임
 - 로그에는 실제 값이 있지만 출력에서는 `?` 로 가립니다
 - PL/pgSQL 함수 안의 쿼리는 변수 이름이 그대로 남아 `--dsn` 검증을 못 할 수 있습니다 (로그 진단은 됨)
 
+### 쿼리 고치기 (`rewrite`)
+
+```bash
+python3 pgtune.py rewrite --dsn "..."                       # pg_stat_statements 상위 50개
+python3 pgtune.py rewrite --dsn "..." --sql "SELECT ..."    # 하나만
+```
+
+| 찾는 것 | 고친 쿼리 |
+|---|---|
+| `date(col) = X`, `col::date = X` | 만들어 줌 (`col >= X AND col < X + 1`) |
+| `X = ANY(배열 컬럼)` | 만들어 줌 (`배열 컬럼 @> ARRAY[X]`, GIN 인덱스 사용 가능) |
+| `NOT IN (서브쿼리)`, `count(*) > 0`, `OFFSET`, `ORDER BY random()`, `UNION`, 조인의 함수, `to_char` 비교, 조인 + `DISTINCT` | 방법만 설명 (결과가 달라질 수 있음) |
+
+고친 쿼리는 컬럼 타입을 확인하고 cost 까지 비교합니다. SQL 을 완전히 해석하는 것이 아니라 모양으로 찾으므로 놓치는 것이 있을 수 있습니다.
+
+### 적용 스크립트 (`script`)
+
+```bash
+python3 pgtune.py workload --dsn "..." --format json --no-log > before.json
+python3 pgtune.py script --in before.json --out apply.sql --index 1 --index 2
+#  → apply.sql, apply_rollback.sql
+```
+
+pgtune 은 파일만 만들고 실행하지 않습니다. 인덱스 이름이 `_ptidx` 로 끝나도록 정해져 있어 되돌리기 파일이 정확히 그 인덱스만 지웁니다.
+`--with-cleanup` 을 주면 기존 인덱스 삭제도 **주석으로** 넣습니다. 적용한 뒤에는 같은 `before.json` 으로 `effect` 를 실행하면 됩니다.
+
+### 기간별 비교 (`capture` / `trend`)
+
+```bash
+# cron: 매일 새벽 한 번
+0 6 * * * python3 /opt/pgtune/pgtune.py capture --dsn "..." --dir /var/lib/pgtune/captures
+# 최근 3개 파일로 [이전 구간] 과 [최근 구간] 비교
+python3 pgtune.py trend --dir /var/lib/pgtune/captures
+```
+
+- "어제부터 느려졌다" 는 말을 들었을 때 어떤 쿼리가 달라졌는지, 읽는 양이 늘었는지 시간만 늘었는지 보여줍니다
+- 구간마다 1초 이상 쓴 쿼리만 봅니다. 통계가 초기화된 구간은 그렇다고 알립니다
+- 파일에는 쿼리 원문이 들어 있습니다 (권한 600). 오래된 파일은 자동으로 지우지 않습니다
+
+### DB 상태 점검 (`health`)
+
+```bash
+python3 pgtune.py health --dsn "..." --ram 64GB
+python3 pgtune.py health --dsn "..." --only vacuum --only schema
+```
+
+| 분야 | 점검하는 것 |
+|---|---|
+| `vacuum` | 트랜잭션 ID 소진, 밀린 autovacuum, 정리를 막는 긴 트랜잭션, 빈 공간(추정), 낡은 통계, 낮은 HOT 비율 |
+| `schema` | 인덱스 없는 외래키, 끝나 가는 시퀀스, 기본키 없는 테이블 |
+| `config` | `fsync` 등 위험한 설정, 메모리, 체크포인트, `work_mem`, 재시작을 기다리는 설정 |
+| `activity` | WAL 을 붙잡은 복제 슬롯, 접속 수, 잠금 대기, 데이터 페이지 손상, 전체 스캔이 많은 테이블 |
+
+- 카탈로그와 통계 뷰만 읽습니다. 테이블 데이터는 읽지 않습니다
+- `work_mem` 은 임시 파일을 쓴 쿼리 전체를 보고 정합니다. 64MB 가 넘게 필요한 쿼리는 전체 설정 대신 그 쿼리에만 지정하도록 따로 보여줍니다
+- 서버 메모리는 권한(superuser 또는 `pg_read_server_files`)이 있으면 서버에서 읽습니다. 없거나 컨테이너면 `--ram` 으로 지정하세요
+- 메모리 권장값은 **전용 DB 서버** 기준의 출발점입니다
+- 통계 뷰는 노드마다 따로라서, VACUUM 항목은 프라이머리에서 실행해야 합니다
+
 ### 제출용 리포트 (`report`)
 
 ```bash
@@ -255,6 +345,36 @@ HTML 파일 하나이고 외부 주소를 쓰지 않습니다. 브라우저에�
 | planning_heavy / jit_overhead | 계획 시간 / JIT 과다 | prepared statement / jit off |
 
 ---
+
+### 규칙 파일
+
+판단 기준을 바꾸거나 규칙을 더할 때 프로그램을 다시 설치하지 않아도 됩니다. 폐쇄망에는 이 JSON 파일만 반입하면 됩니다.
+
+```bash
+python3 pgtune.py rules                       # 기준값과 설명
+python3 pgtune.py rules --dump > rules.json   # 지금 값을 파일로
+python3 pgtune.py rules --check rules.json    # 틀린 곳이 없는지, 무엇이 달라지는지
+python3 pgtune.py --rules rules.json health --dsn "..."
+```
+
+```json
+{
+  "format": 1,
+  "version": "2027.01-고객사A",
+  "thresholds": {"health.cache_hit": 0.95, "plan.seq_scan_rows": 5000},
+  "disabled": ["random_page_cost"],
+  "plan_rules": [
+    {"id": "big_cte", "severity": "medium", "pg_min": 13,
+     "when": [{"field": "Node Type", "op": "==", "value": "CTE Scan"}, {"field": "Plan Rows", "op": ">", "value": 100000}],
+     "message": "CTE 결과 {Plan Rows}행을 다시 읽음", "suggestion": "한 번만 쓰는 CTE 면 NOT MATERIALIZED 검토"}
+  ]
+}
+```
+
+- 기본값과 다른 것만 적으면 됩니다. 이름이 틀리면 실행하지 않고 어디가 틀렸는지 알려 줍니다
+- `plan_rules` 의 `field` 는 `EXPLAIN (FORMAT JSON)` 의 노드 항목 이름입니다. 조건을 모두 만족하면 보고합니다
+- 파일의 내용은 비교에만 쓰고 SQL 로 실행하지 않습니다
+- 결과 JSON 에 규칙 파일의 `version` 과 `sha256` 이 남아, 어떤 기준으로 나온 결과인지 알 수 있습니다
 
 ## 안전장치 (운영 DB 에서 쓰기 전에 꼭 읽기)
 

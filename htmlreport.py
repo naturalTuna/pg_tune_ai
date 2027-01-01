@@ -18,13 +18,16 @@ from datetime import datetime
 from html import escape
 
 import effect
+import health
 import index_check
+import trend
 import upgrade
 import workload
 
-ORDER = ("effect", "workload", "plan-log", "compare", "index-check")
+ORDER = ("effect", "trend", "workload", "rewrite", "plan-log", "compare", "index-check", "health")
 NAME = {"effect": "적용 전후 실제 시간", "workload": "느린 쿼리와 추천 인덱스", "plan-log": "느린 실행 로그 진단",
-        "compare": "업그레이드 전후 계획 비교", "index-check": "인덱스 상태 점검"}
+        "compare": "업그레이드 전후 계획 비교", "index-check": "인덱스 상태 점검",
+        "health": "DB 상태 점검", "trend": "기간별 변화", "rewrite": "쿼리 고치기 제안"}
 SEV = {"high": ("심각", "bad"), "medium": ("주의", "warn"), "low": ("참고", "mute"), "info": ("정보", "mute")}
 
 CSS = """
@@ -114,6 +117,16 @@ dur, size = workload._dur, workload._size
 # ---------------------------------------------------------------------------
 # 명령별 본문
 # ---------------------------------------------------------------------------
+def special(xs: list | None) -> H:
+    if not xs:
+        return H("")
+    return join(tag("h3", "특수 인덱스 후보"), table(["인덱스", "설명", "관련 쿼리"], [
+        [code(x["ddl"]), H(("" if x["verified"] else tag("span", "미검증", "warn") + " ") + e(x["message"])
+                           + (f"<br>{tag('span', '필요한 확장: ' + x['extension'], 'mute')}" if x["extension"] else "")),
+         ", ".join(f"#{q['rank']}" for q in x["queries"])] for x in xs]),
+        tag("p", "미검증은 효과를 미리 계산할 수 없는 종류입니다. 검증 환경에서 만들어 확인한 뒤 적용해야 합니다.", "note"))
+
+
 def sec_workload(r: dict) -> H:
     s, o = r["summary"], r["options"]
     L = [tag("p", f"{r['database']} (PostgreSQL {r['server_version']}), {workload.SORT_LABEL[o['sort']]} 상위 {o['top']}개, "
@@ -136,6 +149,19 @@ def sec_workload(r: dict) -> H:
         L.append(sql_block("적용 SQL", [_ddl(x) for x in r["indexes"]]))
     else:
         L.append(tag("p", "추천할 인덱스가 없습니다."))
+    for x in r["indexes"]:
+        b = x.get("brin_alternative")
+        if b:
+            L.append(tag("p", H(f"{x['priority']}번은 훨씬 작은 BRIN 으로도 됩니다"
+                                f" ({e(size(b['estimated_size_bytes'])) if b['estimated_size_bytes'] else '크기 알 수 없음'}): {code(b['ddl'])}"), "note"))
+    L.append(special(r.get("special_indexes")))
+    if r.get("partitioning"):
+        L.append(tag("h3", "파티셔닝 검토"))
+        L.append(table(["테이블", "기준", "#크기", "#조건에 쓰는 비율", "#지운 행"], [
+            [x["table"], f"{x['column']} ({x['period']} 단위 약 {x['partitions']}개)", size(x["size_bytes"]),
+             f"{x['queries_using_pct']:.0f}%", f"{x['deleted_rows']:,}"] for x in r["partitioning"]]))
+        for x in r["partitioning"]:
+            L.append(H("<ul>" + "".join(tag("li", n) for n in x["notes"]) + "</ul>"))
     if r.get("statistics"):
         L.append(tag("h3", "확장 통계 추천"))
         L.append(table(["테이블", "컬럼", "#추정 행 수", "#실제 행 수"], [
@@ -174,6 +200,7 @@ def sec_planlog(r: dict) -> H:
         L.append(table(["순위", "인덱스", "관련 쿼리", "#추정 절감"], [
             [x["priority"], code(x["ddl"]), ", ".join(f"#{q['rank']}" for q in x["queries"]),
              f"{x['estimated_saved_pct']}%" if x["verified"] else "미검증"] for x in r["indexes"]]))
+    L.append(special(r.get("special_indexes")))
     L.append(tag("h3", "쿼리별 진단"))
     for q in r["queries"]:
         L.append(H('<div class="q">' + join(
@@ -220,7 +247,8 @@ def sec_compare(r: dict) -> H:
             continue
         cls = {"error": "bad", "worse": "bad", "cost_up": "warn", "better": "good"}.get(q["status"], "mute")
         cost = f", 비용 {q['cost_before']:,.0f} → {q['cost_after']:,.0f}" if q["cost_after"] is not None else ""
-        notes = q["differences"] + ([q["message"]] if q["message"] else []) + [f"조치: {x}" for x in q["advice"]]
+        notes = q["differences"] + ([q["message"]] if q["message"] else []) + [f"조치: {x}" for x in q["advice"]] \
+            + ([f"구버전 계획으로 되돌리는 advice (신버전에서 같은 계획이 되는 것을 확인): {q['plan_advice']['advice']}"] if q.get("plan_advice") else [])
         L.append(H('<div class="q">' + join(
             tag("p", H(f"<b>#{q['rank']}</b> {tag('span', upgrade.STATUS[q['status']], cls)}{e(cost)}")), tag("p", code(q["query"])),
             H("<ul>" + "".join(tag("li", n) for n in notes) + "</ul>") if notes else "") + "</div>"))
@@ -238,7 +266,61 @@ def sec_index(r: dict) -> H:
     return join(*L)
 
 
-SECTION = {"workload": sec_workload, "plan-log": sec_planlog, "effect": sec_effect, "compare": sec_compare, "index-check": sec_index}
+def sec_health(r: dict) -> H:
+    s = r["summary"]
+    L = [tag("p", f"{r['database']} (PostgreSQL {r['server_version']})" + (", 스탠바이" if r["standby"] else "")
+             + (f", 서버 메모리 {health.size(r['ram_bytes'])}" if r["ram_bytes"] else ""), "meta"),
+         facts([("심각", f"{s['high']}건"), ("주의", f"{s['medium']}건"), ("참고", f"{s['low'] + s['info']}건")])]
+    if not r["findings"]:
+        L.append(tag("p", "특이사항이 없습니다."))
+    for cat, name in health.CATEGORY.items():
+        fs = [f for f in r["findings"] if f["category"] == cat]
+        if not fs:
+            continue
+        L.append(tag("h3", name))
+        for f in fs:
+            label, cls = SEV[f["severity"]]
+            L.append(H('<div class="q">' + join(
+                tag("p", H(f"{tag('span', label, cls)} {e(health.title(f))}")),
+                tag("p", "조치: " + f["suggestion"], "note"), tag("pre", "\n".join(f["sql"])) if f["sql"] else "") + "</div>"))
+    return join(*L)
+
+
+def sec_trend(r: dict) -> H:
+    lt, a, b = workload.local_time, r["before"], r["after"]
+    L = [tag("p", f"{r['database']} (PostgreSQL {r['server_version']}), 이전 {lt(a['from'])} ~ {lt(a['to'])}, 최근 {lt(b['from'])} ~ {lt(b['to'])}", "meta"),
+         facts([("느려진 쿼리", f"{sum('slower' in q['kinds'] for q in r['queries'])}개"), ("새 쿼리", f"{sum('new' in q['kinds'] for q in r['queries'])}개"),
+                ("호출 급증", f"{sum('more_calls' in q['kinds'] for q in r['queries'])}개")])]
+    if r["queries"]:
+        L.append(table(["구분", "쿼리", "#평균 시간", "#호출", "#늘어난 시간"], [
+            [", ".join(trend.KINDS[k] for k in q["kinds"]), code(q["query"], 160),
+             (f"{dur(q['mean_ms_before'])} → " if q["mean_ms_before"] is not None else "") + dur(q["mean_ms_after"]),
+             f"{q['calls_before']:,} → {q['calls_after']:,}", ("-" if q["extra_ms"] < 0 else "") + dur(abs(q["extra_ms"]))] for q in r["queries"]]))
+    else:
+        L.append(tag("p", "눈에 띄게 달라진 쿼리가 없습니다."))
+    if r["growth"]:
+        L.append(tag("h3", "커진 테이블"))
+        L.append(table(["테이블", "#크기", "#늘어난 크기", "#하루 평균"], [
+            [g["table"], size(g["bytes"]), size(g["grown_bytes"]), size(g["bytes_per_day"]) if g["bytes_per_day"] is not None else "-"] for g in r["growth"]]))
+    return join(*L)
+
+
+def sec_rewrite(r: dict) -> H:
+    L = [tag("p", f"{r['database']} (PostgreSQL {r['server_version']}), 쿼리 {r['summary']['queries']}개 확인", "meta")]
+    for q in r["queries"]:
+        items = []
+        for s in q["suggestions"]:
+            new = (f"<br>{code(s['rewritten'], 1000)}<br>{tag('span', 'cost %s → %s' % (format(s['cost_before'], ',.0f'), format(s['cost_after'], ',.0f')), 'mute')}"
+                   if s["rewritten"] else "")
+            items.append(H(f"<li>{e(s['message'])}<br>{tag('span', '조치: ' + s['suggestion'], 'mute')}{new}</li>"))
+        L.append(H('<div class="q">' + join(tag("p", code(q["query"], 1000)), H("<ul>" + "".join(items) + "</ul>")) + "</div>"))
+    if not r["queries"]:
+        L.append(tag("p", "고칠 만한 쿼리를 찾지 못했습니다."))
+    return join(*L)
+
+
+SECTION = {"workload": sec_workload, "plan-log": sec_planlog, "effect": sec_effect, "compare": sec_compare, "index-check": sec_index, "health": sec_health,
+           "trend": sec_trend, "rewrite": sec_rewrite}
 
 
 def load(path: str) -> dict:
@@ -249,7 +331,7 @@ def load(path: str) -> dict:
             raise ValueError(f"{path}: JSON 이 아님 (--format json --no-log > 파일 로 저장한 결과가 필요)")
     cmd = d.get("command") if isinstance(d, dict) else None
     if cmd not in SECTION:
-        raise ValueError(f"{path}: 리포트로 만들 수 없는 파일 (가능: {', '.join(ORDER)} 의 1.0 이상 JSON)")
+        raise ValueError(f"{path}: 리포트로 만들 수 없는 파일 (가능: {', '.join(ORDER)} 의 JSON)")
     if d.get("schema_version") != 1:
         raise ValueError(f"{path}: 형식 버전 {d.get('schema_version')} 은 지원하지 않음")
     return d

@@ -26,6 +26,7 @@ import sys
 import analyzer
 import sqlguard
 import workload
+import advanced
 
 _DURATION = re.compile(r"duration: ([\d.]+) ms  plan:\s*")
 _TIME = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d")
@@ -176,7 +177,7 @@ def _clean(findings: list) -> list:
 
 
 def run(paths: list, dsn: str | None = None, top: int = 20, min_ms: float = 0, log_db: str | None = None,
-        search_path: str | None = None, write_cost_us: float = workload.WRITE_COST_US) -> dict:
+        search_path: str | None = None, write_cost_us: float | None = None) -> dict:
     info = collect(paths, min_ms, log_db)
     picked = info["groups"][:top]
     queries = []
@@ -195,7 +196,7 @@ def run(paths: list, dsn: str | None = None, top: int = 20, min_ms: float = 0, l
         "summary": {"plans": info["plans"], "queries": len(info["groups"]), "diagnosed": len(picked),
                     "total_ms": round(sum(g["total_ms"] for g in info["groups"]), 3),
                     "text_format_plans": info["text_format"], "broken_plans": info["broken"], "hypopg": False},
-        "indexes": [], "statistics": [], "skipped": [], "queries": queries}
+        "indexes": [], "statistics": [], "special_indexes": [], "skipped": [], "queries": queries}
     if dsn and picked:
         w = workload.run(dsn, top=top, search_path=search_path, write_cost_us=write_cost_us, source={
             "rows": [{"queryid": g["queryid"], "query": g["sql"], "calls": g["calls"], "total_ms": g["total_ms"],
@@ -207,7 +208,8 @@ def run(paths: list, dsn: str | None = None, top: int = 20, min_ms: float = 0, l
         for x in w["indexes"]:
             for q in x["queries"]:
                 q["query_id"] = q.pop("queryid")
-        for x in w["statistics"]:
+        out["special_indexes"] = w["special_indexes"]
+        for x in w["statistics"] + w["special_indexes"]:
             for q in x["queries"]:
                 q["query_id"] = q.pop("queryid")
         out["indexes"] = w["indexes"]
@@ -250,6 +252,7 @@ def format_report(r: dict) -> str:
                   else "      ") + "관련 쿼리 " + ", ".join(f"#{q['rank']}" for q in x["queries"]))
     for x in r["statistics"]:
         L.append(f"  - {x['ddl']}  {x['analyze']}\n      {x['message']}")
+    L += advanced.format_lines(r["special_indexes"], [])
     L += ["", "=== 쿼리별 진단 (가장 느렸던 실행 기준) ==="]
     skip = {x["rank"]: x for x in r["skipped"]}
     for q in r["queries"]:
