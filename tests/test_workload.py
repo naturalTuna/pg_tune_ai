@@ -115,6 +115,12 @@ class MergeTest(unittest.TestCase):
             "CREATE INDEX ON public.t (a, b)": (False, 10), "CREATE INDEX ON public.t (b)": (False, 5),
             "CREATE INDEX ON public.t (b, a)": (True, 15)})
 
+    def test_lift_partitions(self):
+        t = {"public.t": {"root": "public.parent"}}
+        a, b = dict(q("1", 1, ["a"]), generic=True), dict(q("2", 1, ["a"]), generic=False)
+        w.lift_partitions([a, b], t)
+        self.assertEqual((a["cands"][0]["rel"], b["cands"][0]["rel"]), ("public.parent", "public.t"))
+
     def test_static_merge_without_hypopg(self):
         out = w.merge_static(w.pool_candidates([q("1", 10, ["a", "b"], ["a"]), q("2", 5, ["a"]), q("3", 99, ["c"])]))
         self.assertEqual([(c["ddl"], c["weight"]) for c in out],
@@ -156,6 +162,11 @@ class MergeTest(unittest.TestCase):
         ch, _, _ = self.choose({"1": {"a": 2, "a,b": 2}}, {"1": 1}, [["a", "b"], ["a"]])
         self.assertEqual(ch, ["a"])
 
+    def test_prefix_absorbed(self):
+        # (a) 가 더 작아서 5% 넘게 이득이어도 (a,b) 를 만들면 (a) 는 따로 만들지 않음
+        ch, _, _ = self.choose({"1": {"a": 40, "a,b": 50}, "2": {"a,b": 1}}, {"1": 1, "2": 1000}, [["a"], ["a", "b"]])
+        self.assertEqual(ch, ["a,b"])
+
     def test_prune_superseded(self):
         # (a) 를 먼저 골랐지만 나중에 고른 (a,b) 가 쿼리 1도 처리 → (a) 제거
         ch, keep, _ = self.choose({"1": {"a": 2, "a,b": 5}, "2": {"a,b": 3}}, {"1": 1000, "2": 1},
@@ -165,6 +176,41 @@ class MergeTest(unittest.TestCase):
     def test_unusable_candidate_ignored(self):
         self.assertEqual(w.select_indexes([{"table": "t", "related": {"t"}, "cols": ["a"], "ddl": "x"}],
                                           {"1": 1.0}, {"1": 1}, lambda ch, c: None), [])
+
+
+class WriteTest(unittest.TestCase):
+    def test_parse_write(self):
+        p = w.parse_write
+        self.assertEqual(p('INSERT INTO app."Orders" (a) VALUES ($1)'),
+                         {"schema": "app", "rel": "Orders", "kind": "INSERT", "set_cols": []})
+        self.assertEqual(p("/* x */ UPDATE ONLY T SET a = $1, \"B\" = b + $2 WHERE c = $3"),
+                         {"schema": None, "rel": "t", "kind": "UPDATE", "set_cols": ["a", "B"]})
+        self.assertEqual(p("UPDATE t x SET (a, b) = ($1, $2)")["set_cols"], ["a", "b"])
+        self.assertEqual(p("COPY t (a, b) FROM STDIN")["kind"], "COPY")
+        self.assertEqual(p("MERGE INTO t USING s ON $1 WHEN MATCHED THEN DO NOTHING")["rel"], "t")
+        for s in ("COPY t TO STDOUT", "DELETE FROM t", "SELECT 1", "SELECT 'INSERT INTO t'"):
+            self.assertIsNone(p(s), s)
+
+    def test_index_write_rows(self):
+        wr = [{"kind": "INSERT", "rows": 100, "set_cols": []}, {"kind": "UPDATE", "rows": 1000, "set_cols": ["a"]}]
+        self.assertEqual(w.index_write_rows(["a"], wr, 0.9), 1100)              # 인덱스 컬럼을 바꿈 → 전부
+        self.assertEqual(w.index_write_rows(["b DESC"], wr, 0.9), 200)          # HOT 90% → 10% 만
+        self.assertEqual(w.index_write_rows(["(lower(a))"], wr, 0.9), 1100)
+        self.assertEqual(w.index_write_rows(["a"], [], 0), 0)
+
+
+class SkewTest(unittest.TestCase):
+    def test_skew_of(self):
+        self.assertEqual(w.skew_of(2, 0, [0.99, 0.01])["kind"], "rare")
+        self.assertEqual(w.skew_of(1000, 0, [0.5, 0.001])["kind"], "common")
+        self.assertEqual(w.skew_of(3, 0, [0.6, 0.3996])["kind"], "rare")        # MCV 에 없는 나머지 값이 드묾
+        for args in ((2, 0, [0.5, 0.5]), (1000, 0, [0.002, 0.001]), (1000, 0, None), (1, 0, [1.0]), (0, 0, [0.9])):
+            self.assertIsNone(w.skew_of(*args), args)
+
+    def test_param_equalities(self):
+        plan = {"Node Type": "Seq Scan", "Relation Name": "t", "Schema": "app",
+                "Filter": "(((t.s)::text = $1) AND (t.r > $2) AND (t.x = ANY (ARRAY[$3, $4])) AND (t.k = o.id) AND (t.c = 5))"}
+        self.assertEqual([c for _, c, _ in w.param_equalities(plan)], ["s", "x"])
 
 
 if __name__ == "__main__":

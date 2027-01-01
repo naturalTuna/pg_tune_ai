@@ -36,6 +36,10 @@ CREATE TABLE app.p (id int, d date, v int) PARTITION BY RANGE (d);
 CREATE TABLE app.p1 PARTITION OF app.p FOR VALUES FROM ('2024-01-01') TO ('2024-07-01');
 CREATE TABLE app.p2 PARTITION OF app.p FOR VALUES FROM ('2024-07-01') TO ('2025-01-01');
 INSERT INTO app.p SELECT g, date '2024-01-01' + g % 360, g % 1000 FROM generate_series(1, 60000) g;
+-- 테스트 도중 통계가 바뀌어 결과가 달라지지 않게
+ALTER TABLE app.orders SET (autovacuum_enabled = off);
+ALTER TABLE app.p1 SET (autovacuum_enabled = off);
+ALTER TABLE app.p2 SET (autovacuum_enabled = off);
 ANALYZE;
 """
 # (이름, 실행할 SQL, 반복)
@@ -53,6 +57,9 @@ WORK = [
     ("no_param", "SELECT count(*) FROM app.orders WHERE amt IS NULL", 2),
     ("no_schema", "SELECT count(*) FROM orders WHERE amt = 3", 2),
     ("sort_limit", "SELECT * FROM app.orders WHERE cust_id = 5 ORDER BY created_at DESC LIMIT 3", 2),
+    ("skew", "SELECT count(*) FROM app.orders WHERE status = 'A'", 2),
+    ("ins", "INSERT INTO app.p SELECT g, date '2024-02-01', 1 FROM generate_series(1, 5000) g", 2),
+    ("del", "DELETE FROM app.p WHERE id < 0", 2),
     ("once", "SELECT max(amt) FROM app.orders", 1),
 ]
 
@@ -110,11 +117,12 @@ class WorkloadTest(unittest.TestCase):
         for q in r["queries"] + r["skipped"]:
             self.assertIsInstance(q["queryid"], str)         # bigint 는 JS / Grafana 에서 깨짐
         self.assertEqual([x["priority"] for x in r["indexes"]], list(range(1, len(r["indexes"]) + 1)))
-        saved = [x["estimated_saved_ms"] for x in r["indexes"]]
-        self.assertEqual(saved, sorted(saved, reverse=True))
+        net = [x["estimated_net_ms"] for x in r["indexes"]]
+        self.assertEqual(net, sorted(net, reverse=True))
         with open(os.path.join(ROOT, "docs", "workload_json.md"), encoding="utf-8") as f:
             doc = f.read()
         keys = set(r) | set(r["summary"]) | {k for s in ("queries", "skipped", "indexes") for x in r[s] for k in x}
+        keys |= {k for x in r["queries"] for s in x["skew"] for k in s} | set(r["options"])
         keys |= {k for x in r["indexes"] for q in x["queries"] for k in q}
         self.assertEqual([k for k in sorted(keys) if f"`{k}`" not in doc], [])     # 문서에 없는 필드
 
@@ -216,11 +224,41 @@ class WorkloadTest(unittest.TestCase):
     def test_partition(self):
         if not self.generic:
             return
-        msg = " ".join(f["message"] for f in self.find("app.p WHERE")["findings"])
+        msg = " ".join(f["message"] for f in self.find("FROM app.p WHERE d = ")["findings"])
         self.assertNotIn("프루닝 실패", msg)
-        part = [x for x in self.r["indexes"] if x["table"] == "app.p"]
-        self.assertEqual(len(part), 1)
-        self.assertIsNone(part[0]["ddl_concurrently"])
+        part = [x for x in self.r["indexes"] if x["table"].startswith("app.p")]
+        self.assertEqual({x["table"] for x in part}, {"app.p"})      # $n 쿼리는 파티션이 아니라 부모에 추천
+        self.assertIn(["d", "v"], [x["columns"] for x in part])
+        self.assertEqual({x["ddl_concurrently"] for x in part}, {None})
+
+    def test_write_cost(self):
+        w = workload.fetch_writes(self.dsn, self.dsn, DB, None)
+        self.assertEqual([(x["kind"], x["rows"]) for x in w["app.p"]], [("INSERT", 10000)])       # DELETE 는 안 셈
+        self.assertEqual({tuple(x["set_cols"]) for x in w["app.orders"] if x["kind"] == "UPDATE"}, {("note",)})
+        pgexec.run_psql(self.dsn, "SET search_path = app; INSERT INTO p1 VALUES (1, '2024-03-03', 1);")
+        self.assertEqual(sum(x["rows"] for x in workload.fetch_writes(self.dsn, self.dsn, DB, "app")["app.p"]), 10001)
+        if not self.generic:
+            return
+        x = [x for x in self.r["indexes"] if x["table"] == "app.p" and x["columns"] == ["d", "v"]][0]
+        self.assertEqual((x["write_rows"], x["estimated_write_ms"]), (10000, 100.0))
+        self.assertAlmostEqual(x["estimated_net_ms"], x["estimated_saved_ms"] - 100, delta=0.2)
+        free = workload.run(self.dsn, top=50, min_calls=2, write_cost_us=0)
+        self.assertEqual({i["estimated_write_ms"] for i in free["indexes"]}, {0.0})
+
+    def test_size(self):
+        for x in self.r["indexes"]:
+            self.assertGreater(x["estimated_size_bytes"], 0)
+            self.assertEqual(x["existing_index_count"], 3 if x["table"] == "app.orders" else 0)
+
+    def test_skew(self):
+        if not self.generic:
+            self.assertEqual([q["skew"] for q in self.r["queries"] if q["skew"]], [])
+            return
+        s = self.find("status = $1")["skew"]
+        self.assertEqual([(x["table"], x["column"], x["kind"]) for x in s], [("app.orders", "status", "rare")])
+        self.assertAlmostEqual(s[0]["assumed_pct"], 50, delta=1)
+        self.assertLess(s[0]["rarest_pct"], 3)
+        self.assertEqual([q["query"] for q in self.r["queries"] if q["skew"] and "status" not in q["query"]], [])
 
     def test_in_list_squashed(self):
         if self.ver >= 180000:                               # PG18: IN 목록이 $1 /*, ... */ 로 합쳐짐
