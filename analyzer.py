@@ -100,10 +100,6 @@ def explain_json(dsn: str, sql: str, analyze: bool, prefix: str = "", hint: str 
     return _json_from(run_psql(dsn, explain_script(sql, analyze, opts, prefix, hint)))
 
 
-def get_plan_from_db(dsn: str, sql: str, analyze: bool = True) -> dict:
-    return explain_json(dsn, sql, analyze)
-
-
 def get_plan_text(dsn: str, sql: str, analyze: bool = False) -> str:
     opts = "(ANALYZE, BUFFERS) " if analyze else ""
     out = run_psql(dsn, explain_script(sql, analyze, opts))

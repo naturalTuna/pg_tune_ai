@@ -85,11 +85,6 @@ def hypopg_schema(dsn: str) -> Optional[str]:
     return out or None
 
 
-def hypopg_available(dsn: str) -> bool:
-    """대상 DB 에 hypopg extension 이 설치(CREATE EXTENSION)돼 있는지."""
-    return hypopg_schema(dsn) is not None
-
-
 class HypopgMissing(RuntimeError):
     """hypopg 미설치 — 가상 인덱스 검증 자체가 불가능한 상태."""
 

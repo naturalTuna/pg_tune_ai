@@ -12,8 +12,6 @@ psql 은 ';' 뒤의 문장도 전부 실행하므로, 끼워 넣기 전에 반�
   single_statement(sql)   한 문장만 허용 (끝의 ';' 는 제거해서 반환)
   first_keyword(sql)      주석 / 여는 괄호를 건너뛴 첫 키워드 (대문자)
   is_dml(sql)             INSERT / UPDATE / DELETE / MERGE 인지
-  readonly_query(sql)     SELECT / WITH / VALUES / TABLE 이고 데이터 변경 키워드가 없는지
-  guc_setting(name, val)  플래너 / 메모리 설정이 화이트리스트에 있는지 + 값 형식 확인
   index_ddl(ddl)          CREATE INDEX 한 문장인지 형식 확인
   quote_ident / qualify   식별자 쿼팅
   mask_dsn(dsn)           로그용 비밀번호 마스킹
@@ -139,73 +137,10 @@ def first_keyword(sql: str) -> str:
 
 
 _DML = {"INSERT", "UPDATE", "DELETE", "MERGE"}
-_WRITE_WORDS = re.compile(
-    r"\b(INSERT|UPDATE|DELETE|MERGE|TRUNCATE|DROP|ALTER|CREATE|GRANT|REVOKE|COPY|CALL|DO|"
-    r"VACUUM|REINDEX|CLUSTER|LOCK|COMMIT|ROLLBACK|SET|RESET|LOAD|NOTIFY|LISTEN|PREPARE|EXECUTE|"
-    r"REFRESH|SECURITY|IMPORT|DISCARD)\b", re.I)
-# SELECT 안에서도 쓰기/위험 동작을 하는 대표 함수
-_WRITE_FUNCS = re.compile(
-    r"\b(nextval|setval|pg_terminate_backend|pg_cancel_backend|pg_reload_conf|pg_rotate_logfile|"
-    r"lo_import|lo_export|lo_unlink|pg_read_file|pg_read_binary_file|pg_write_file|pg_ls_dir|"
-    r"dblink\w*|set_config|pg_advisory\w*|txid_current|pg_switch_wal|pg_create_\w+|pg_drop_\w+)\s*\(",
-    re.I)
 
 
 def is_dml(sql: str) -> bool:
     return first_keyword(sql) in _DML
-
-
-def readonly_query(sql: str) -> str:
-    """'조회 전용' 이어야 하는 문장 검사. 통과하면 정리된 문장 반환."""
-    s = single_statement(sql)
-    if first_keyword(s) not in {"SELECT", "WITH", "VALUES", "TABLE"}:
-        raise SqlGuardError(f"조회문만 허용 (첫 키워드 {first_keyword(s) or '없음'})")
-    code = re.sub(r'"(?:[^"]|"")*"', ' _q_ ', code_only(s))   # 따옴표 식별자는 키워드 검사 제외
-    m = _WRITE_WORDS.search(code)
-    if m:
-        raise SqlGuardError(f"조회문에 허용되지 않는 키워드: {m.group(1).upper()}")
-    m = _WRITE_FUNCS.search(code)
-    if m:
-        raise SqlGuardError(f"조회문에 허용되지 않는 함수: {m.group(1)}")
-    if re.search(r"\bFOR\s+(UPDATE|SHARE|NO\s+KEY|KEY)\b", code, re.I):
-        raise SqlGuardError("FOR UPDATE / SHARE 잠금 절은 허용하지 않음")
-    return s
-
-
-# ---------------------------------------------------------------------------
-# 설정(GUC) — 실험에 쓸 수 있는 것만
-# ---------------------------------------------------------------------------
-_MEM = re.compile(r"^\d{1,7}\s*(kB|MB|GB)?$", re.I)
-_NUM = re.compile(r"^\d+(\.\d+)?$")
-_BOOL = re.compile(r"^(on|off|true|false|0|1)$", re.I)
-GUC_WHITELIST = {
-    "work_mem": _MEM, "hash_mem_multiplier": _NUM, "maintenance_work_mem": _MEM,
-    "effective_cache_size": _MEM, "random_page_cost": _NUM, "seq_page_cost": _NUM,
-    "cpu_tuple_cost": _NUM, "cpu_index_tuple_cost": _NUM, "cpu_operator_cost": _NUM,
-    "effective_io_concurrency": re.compile(r"^\d{1,4}$"),
-    "default_statistics_target": re.compile(r"^\d{1,5}$"),
-    "from_collapse_limit": re.compile(r"^\d{1,3}$"), "join_collapse_limit": re.compile(r"^\d{1,3}$"),
-    "max_parallel_workers_per_gather": re.compile(r"^\d{1,3}$"),
-    "parallel_setup_cost": _NUM, "parallel_tuple_cost": _NUM,
-    "jit": _BOOL, "jit_above_cost": _NUM, "jit_inline_above_cost": _NUM, "jit_optimize_above_cost": _NUM,
-    "plan_cache_mode": re.compile(r"^(auto|force_custom_plan|force_generic_plan)$"),
-}
-GUC_WHITELIST.update({k: _BOOL for k in (
-    "enable_seqscan", "enable_indexscan", "enable_indexonlyscan", "enable_bitmapscan",
-    "enable_hashjoin", "enable_mergejoin", "enable_nestloop", "enable_hashagg", "enable_sort",
-    "enable_incremental_sort", "enable_material", "enable_memoize", "enable_parallel_hash",
-    "enable_parallel_append", "enable_partitionwise_join", "enable_partitionwise_aggregate",
-    "enable_partition_pruning", "enable_gathermerge", "enable_tidscan")})
-
-
-def guc_setting(name: str, value) -> tuple:
-    k = str(name).strip().lower()
-    v = str(value).strip().strip("'\"").strip()
-    if k not in GUC_WHITELIST:
-        raise SqlGuardError(f"허용되지 않은 설정: {k!r} (검증 가능한 플래너/메모리 설정만 허용)")
-    if not GUC_WHITELIST[k].match(v):
-        raise SqlGuardError(f"설정값 형식 오류: {k}={v!r}")
-    return k, v
 
 
 # ---------------------------------------------------------------------------
