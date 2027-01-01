@@ -1,6 +1,6 @@
 {
   "module": "pgtune",
-  "version": "0.9.0",
+  "version": "1.0.0",
   "description": "규칙엔진 기반 PostgreSQL 쿼리 튜닝 도구",
   "entry": "pgtune.py",
   "_requires_comment": "pg = 테스트한 PostgreSQL 메이저 범위. rpm / extensions 는 pg_project 의 pg_download.sh 가 읽어 같이 받음",

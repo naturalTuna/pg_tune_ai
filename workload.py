@@ -1449,7 +1449,7 @@ def run(dsn: str, db: str | None = None, top: int = 20, sort: str = "total", min
     if any(q["generic"] for q in ok):
         limits.insert(0, "generic_plan")
     return {
-        "schema_version": SCHEMA_VERSION,
+        "schema_version": SCHEMA_VERSION, "command": "workload",
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "database": target, "server_version": info["version"], "server_version_num": info["num"],
         "stats_since": data["stats_since"],

@@ -291,7 +291,8 @@ def compare(before: dict, after: dict) -> dict:
     def side(s):
         return {k: s[k] for k in ("server_version", "server_version_num", "database", "generated_at")}
     return {
-        "schema_version": SCHEMA_VERSION, "before": side(before), "after": side(after),
+        "schema_version": SCHEMA_VERSION, "command": "compare",
+        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "before": side(before), "after": side(after),
         "summary": {s: sum(i["status"] == s for i in items) for s in ORDER},
         "settings_changed": [{"name": k, "before": sa[k], "after": sb[k]} for k in sorted(set(sa) & set(sb)) if sa[k] != sb[k]],
         "tables_differ": tables, "queries": items,

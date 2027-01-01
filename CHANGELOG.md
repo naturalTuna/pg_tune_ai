@@ -2,6 +2,24 @@
 
 버전은 `setup.py` 와 `manifest.json` 의 `version`, git 태그 `vX.Y.Z`, 릴리스 파일 `pgtune-X.Y.Z.tar.gz` 가 모두 같습니다.
 
+## [1.0.0] - 2027-01-02
+
+명령, 옵션, 종료 코드, JSON 형식을 고정했습니다. 1.x 동안 지키는 범위는 [docs/compat.md](docs/compat.md).
+
+- `--version` 추가
+- 모든 명령의 JSON 이 `schema_version`, `command`, `generated_at` 으로 시작. 문서: [docs/json.md](docs/json.md)
+
+**0.x 에서 바꿔야 하는 것**
+
+| 대상 | 전 | 후 |
+|---|---|---|
+| `index-check --format json` | 배열 | `{..., "issues": [...]}` |
+| `stats --format json` | 배열 | `{..., "tables": [...]}` |
+| `tune` 의 `index_failed` | `[["DDL", "이유"]]` | `[{"ddl": ..., "reason": ...}]` |
+| `python3 index_check.py`, `python3 verifier.py` 직접 실행 | 됨 | 없어짐. `pgtune.py index-check` / `verify` 사용 |
+
+`workload`, `compare` 의 JSON 은 필드 추가뿐이라 그대로 읽을 수 있습니다.
+
 ## [0.9.0] - 2027-01-02
 
 - **HA 전체 노드로 미사용 인덱스 판정**: `workload` / `index-check` 에 `--node` 추가. 스탠바이에서만 쓰는 인덱스를 지우라고 하지 않음.

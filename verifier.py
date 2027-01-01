@@ -16,23 +16,13 @@ verifier.py  —  인덱스 후보를 hypopg로 가상 검증 (③ 단계)
 
   ⚠ 가상 인덱스는 EXPLAIN(ANALYZE 없이)으로만 검증 가능 — cost(추정) 비교.
 
-사용법
------
-  python3 verifier.py --dsn "dbname=postgres" \
-      --sql "SELECT * FROM orders WHERE customer_id = 12345" \
-      --index "CREATE INDEX ON orders (customer_id)"
-
-  # pgtune analyze 와 연계: analyzer가 뽑은 후보를 그대로 검증
-  python3 pgtune.py analyze --dsn "dbname=postgres" --sql "..." --format json \
-      | python3 verifier.py --dsn "dbname=postgres" --sql "..." --from-pgtune
+사용: pgtune.py verify / tune
 """
 
 from __future__ import annotations
-import argparse
 import json
 import re
-import sys
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass
 from typing import Optional
 
 import pgexec
@@ -217,43 +207,3 @@ def format_result(r: VerifyResult) -> str:
     if not r.adopted_by_planner:
         lines.append("  ※ 플래너가 가상 인덱스를 쓰지 않음 → 이 인덱스는 만들 가치 낮음.")
     return "\n".join(lines)
-
-
-def main() -> int:
-    ap = argparse.ArgumentParser(description="hypopg 기반 인덱스 후보 검증 (③)")
-    ap.add_argument("--dsn", required=True, help='psql DSN, 예: "dbname=postgres"')
-    ap.add_argument("--sql", required=True, help="검증 대상 쿼리")
-    ap.add_argument("--index", help="검증할 CREATE INDEX 문 (단일 후보)")
-    ap.add_argument("--from-pgtune", action="store_true",
-                    help="stdin으로 analyze --format json 출력을 받아 후보 자동 추출")
-    ap.add_argument("--format", choices=["text", "json"], default="text")
-    args = ap.parse_args()
-
-    # 검증할 후보 목록 수집
-    candidates = []
-    if args.index:
-        candidates.append(args.index)
-    if args.from_pgtune:
-        data = json.load(sys.stdin)
-        candidates += [c["ddl"] for c in data.get("index_candidates", [])]
-    if not candidates:
-        ap.error("--index 또는 --from-pgtune 으로 후보를 지정하세요.")
-        return 2
-
-    try:
-        results = [verify_candidate(args.dsn, args.sql, ddl) for ddl in candidates]
-    except Exception as e:
-        print(f"오류: {e}", file=sys.stderr)
-        return 1
-
-    if args.format == "json":
-        print(json.dumps([asdict(r) for r in results], ensure_ascii=False, indent=2))
-    else:
-        print("=== 인덱스 후보 검증 (hypopg) ===")
-        for r in results:
-            print(format_result(r))
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

@@ -27,7 +27,7 @@ python3 pgtune.py --help          # 설치 없이 실행
 pip3 install .                    # 또는 설치 → pgtune 명령
 ```
 
-지원 대상 DB: **PostgreSQL 13 ~ 19** (개발 기준 18). 더 낮은 버전은 이유를 알리고 중단하고, 더 높은 버전은 경고 후 진행합니다. 변경 이력은 [CHANGELOG.md](CHANGELOG.md).
+지원 대상 DB: **PostgreSQL 13 ~ 19** (개발 기준 18). 더 낮은 버전은 이유를 알리고 중단하고, 더 높은 버전은 경고 후 진행합니다. 1.x 에서 바뀌지 않는 것은 [docs/compat.md](docs/compat.md), 변경 이력은 [CHANGELOG.md](CHANGELOG.md).
 
 대상 DB 준비 (없으면 해당 단계만 "검증 불가" 로 표시되고 나머지는 동작)
 
@@ -53,8 +53,7 @@ pip3 install .                    # 또는 설치 → pgtune 명령
 | `stats` | 쿼리에 쓰인 테이블 통계 / vacuum 상태 |
 | `index-check` | DB 전체 인덱스 점검 (미사용 / 중복 / INVALID / 큰 인덱스, `--exact-bloat` 실측) |
 
-공통 옵션: `--format json`, `--no-log`, `--analyze` / `--no-analyze`(기본),
-전역 `--statement-timeout 30s`, `--lock-timeout 5s` (서브커맨드 앞에 지정)
+공통 옵션: `--format json` (형식: [docs/json.md](docs/json.md)). 전역 `--version`, `--statement-timeout 30s`, `--lock-timeout 5s` (서브커맨드 앞에 지정)
 
 ### 워크로드 진단 (`workload`)
 
@@ -232,7 +231,7 @@ python3 pgtune.py compare --before before.json --dsn "host=new dbname=app user=p
 
 ## 로그
 
-기본으로 `./pgtune_log/{tune|analyze|verify|hint}_{쿼리id}_{날짜}.log` 에 누적 기록 (`--no-log` 로 끔).
+`tune` / `workload` / `compare` 는 `./pgtune_log/{명령}_{id}_{날짜}.log` 에 누적 기록 (`--no-log` 로 끔).
 DSN 비밀번호는 마스킹, 디렉토리 0700 / 파일 0600.
 
 ---
@@ -290,7 +289,7 @@ GitHub Actions 에서 PostgreSQL 13 ~ 19 + hypopg + pg_stat_statements 로 자�
 
 ## 릴리스
 
-1. `setup.py` 의 `version` 과 `CHANGELOG.md` 의 `## [X.Y.Z] - 날짜` 를 맞춰 PR 로 머지
+1. `setup.py`, `manifest.json`, `pgtune.py` 의 버전과 `CHANGELOG.md` 의 `## [X.Y.Z] - 날짜` 를 맞춰 PR 로 머지
 2. main 에서 태그 push: `git tag vX.Y.Z && git push origin vX.Y.Z`
 3. `release` 워크플로가 테스트 후 tarball 과 sha256 을 Release 에 올림
 

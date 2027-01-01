@@ -33,6 +33,7 @@ import json
 import re
 import sys
 from dataclasses import asdict
+from datetime import datetime, timezone
 
 import analyzer
 import extstats
@@ -44,6 +45,17 @@ import tunelog
 import pgexec
 import upgrade
 import workload
+
+
+VERSION = "1.0.0"          # setup.py, manifest.json 과 같아야 함 (테스트로 확인)
+SCHEMA_VERSION = 1         # tune / analyze / verify / hint / stats / index-check 의 JSON. docs/json.md
+
+
+def _print_json(command: str, body: dict) -> None:
+    """모든 명령의 JSON 은 schema_version, command, generated_at 으로 시작한다."""
+    head = {"schema_version": SCHEMA_VERSION, "command": command,
+            "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+    print(json.dumps({**head, **body}, ensure_ascii=False, indent=2, default=str))
 
 
 # ---------------------------------------------------------------------------
@@ -154,11 +166,10 @@ def cmd_tune(a) -> int:
     ext = extstats.for_actual_plan(a.dsn, root["Plan"]) if analyze and not a.no_stats else []
     report = _tune_report(res, stats, verified, failed, exps, analyze, ext)
     if a.format == "json":
-        print(json.dumps({"diagnosis": res, "stats": stats, "extended_statistics": ext,
-                          "index_verified": [asdict(v) for v in verified],
-                          "recommended_indexes": [v.index_ddl for v in recommended_indexes(verified)],
-                          "index_failed": failed, "experiments": exps},
-                         ensure_ascii=False, indent=2, default=str))
+        _print_json("tune", {"diagnosis": res, "stats": stats, "extended_statistics": ext,
+                             "index_verified": [asdict(v) for v in verified],
+                             "recommended_indexes": [v.index_ddl for v in recommended_indexes(verified)],
+                             "index_failed": [{"ddl": d, "reason": why} for d, why in failed], "experiments": exps})
     else:
         print(report)
     if not a.no_log:
@@ -175,14 +186,19 @@ def cmd_analyze(a) -> int:
         print("오류: --plan-file 또는 (--dsn 과 --sql) 이 필요합니다.", file=sys.stderr)
         return 2
     res = analyzer.analyze_plan(root, dsn=a.dsn)
-    print(json.dumps(res, ensure_ascii=False, indent=2) if a.format == "json" else analyzer.format_report(res))
+    if a.format == "json":
+        _print_json("analyze", res)
+    else:
+        print(analyzer.format_report(res))
     return 0
 
 
 def cmd_verify(a) -> int:
     r = verifier.verify_candidate(a.dsn, a.sql, a.index)
-    print(json.dumps(asdict(r), ensure_ascii=False, indent=2) if a.format == "json"
-          else "=== 인덱스 후보 검증 (hypopg) ===\n" + verifier.format_result(r))
+    if a.format == "json":
+        _print_json("verify", asdict(r))
+    else:
+        print("=== 인덱스 후보 검증 (hypopg) ===\n" + verifier.format_result(r))
     return 0
 
 
@@ -195,8 +211,10 @@ def cmd_hint(a) -> int:
     r = hint_verifier.run_hint(a.dsn, a.sql, {"hint": a.hint, "target": "사용자 지정 힌트",
                                                "expect": a.expect or ""}, base, a.analyze)
     out = {"hint_available": True, "results": [asdict(r)]}
-    print(json.dumps(out, ensure_ascii=False, indent=2, default=str) if a.format == "json"
-          else hint_verifier.format_results(out, a.analyze))
+    if a.format == "json":
+        _print_json("hint", out)
+    else:
+        print(hint_verifier.format_results(out, a.analyze))
     return 0
 
 
@@ -204,14 +222,20 @@ def cmd_stats(a) -> int:
     root = analyzer.explain_json(a.dsn, a.sql, False)
     rels = sorted({analyzer.qual_rel(n) for n in analyzer.walk(root["Plan"]) if analyzer.qual_rel(n)})
     st = stats_check.check(a.dsn, rels)
-    print(json.dumps(st, ensure_ascii=False, indent=2) if a.format == "json" else stats_check.format_report(st))
+    if a.format == "json":
+        _print_json("stats", {"tables": st})
+    else:
+        print(stats_check.format_report(st))
     return 0
 
 
 def cmd_index_check(a) -> int:
-    issues = index_check.diagnose(a.dsn, a.min_scans, a.exact_bloat, a.node)
-    print(json.dumps([asdict(i) for i in issues], ensure_ascii=False, indent=2) if a.format == "json"
-          else index_check.format_report(issues))
+    r = index_check.report(a.dsn, a.min_scans, a.exact_bloat, a.node)
+    if a.format == "json":
+        info = workload.server_info(a.dsn)
+        _print_json("index-check", {"database": info["db"], "server_version": info["version"], **r})
+    else:
+        print(index_check.format_report(r["issues"]))
     return 0
 
 
@@ -268,6 +292,7 @@ def _non_negative(s: str) -> float:
 
 def build_parser():
     p = argparse.ArgumentParser(prog="pgtune", description="규칙 기반 PostgreSQL 쿼리 튜닝")
+    p.add_argument("--version", action="version", version=f"pgtune {VERSION}")
     p.add_argument("--statement-timeout", help="모든 쿼리 statement_timeout (기본 5min, 예: 30s)")
     p.add_argument("--lock-timeout", help="lock_timeout (기본 5s)")
     sub = p.add_subparsers(dest="command", required=True)

@@ -14,6 +14,7 @@
 | 필드 | 형 | 내용 |
 |---|---|---|
 | `schema_version` | int | 이 형식의 버전 |
+| `command` | string | `"workload"` |
 | `generated_at` | string | 생성 시각 (ISO 8601, UTC) |
 | `database` | string | 진단한 DB |
 | `server_version` / `server_version_num` | string / int | 예: `"18.7"` / `180007` |
