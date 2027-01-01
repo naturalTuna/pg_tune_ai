@@ -37,11 +37,21 @@ CREATE TABLE app.p1 PARTITION OF app.p FOR VALUES FROM ('2024-01-01') TO ('2024-
 CREATE TABLE app.p2 PARTITION OF app.p FOR VALUES FROM ('2024-07-01') TO ('2025-01-01');
 INSERT INTO app.p SELECT g, date '2024-01-01' + g % 360, g % 1000 FROM generate_series(1, 60000) g;
 -- 테스트 도중 통계가 바뀌어 결과가 달라지지 않게
+CREATE TABLE app.jobs (id int PRIMARY KEY, kind int, done_at timestamp, created_at timestamp, st text, amt int);
+INSERT INTO app.jobs SELECT g, g % 500, CASE WHEN g % 200 <> 0 THEN timestamp '2024-01-01' END,
+  timestamp '2024-01-01' + g * interval '1 minute', CASE WHEN g % 1000 = 0 THEN 'SECRETVAL' ELSE 'OK' END, g
+  FROM generate_series(1, 100000) g;
+CREATE INDEX jobs_kind ON app.jobs (kind);
+CREATE INDEX jobs_kind2 ON app.jobs (kind, id);
+CREATE INDEX jobs_nouse ON app.jobs (amt, id);
+ALTER TABLE app.jobs SET (autovacuum_enabled = off);
 ALTER TABLE app.orders SET (autovacuum_enabled = off);
 ALTER TABLE app.p1 SET (autovacuum_enabled = off);
 ALTER TABLE app.p2 SET (autovacuum_enabled = off);
 ANALYZE;
 """
+# VACUUM 은 여러 문장 중 하나로 보내면 안 되는 경우가 있어 따로 (visibility map 이 있어야 index-only scan)
+VACUUM = "VACUUM ANALYZE app.jobs;"
 # (이름, 실행할 SQL, 반복)
 WORK = [
     ("region_amt", 'SELECT * FROM app.orders WHERE "Region" = 3 AND amt = 53', 12),
@@ -60,6 +70,11 @@ WORK = [
     ("skew", "SELECT count(*) FROM app.orders WHERE status = 'A'", 2),
     ("ins", "INSERT INTO app.p SELECT g, date '2024-02-01', 1 FROM generate_series(1, 5000) g", 2),
     ("del", "DELETE FROM app.p WHERE id < 0", 2),
+    ("queue", "SELECT * FROM app.jobs WHERE done_at IS NULL ORDER BY created_at", 2),
+    ("limit", "SELECT id FROM app.orders WHERE cust_id > 5 ORDER BY note LIMIT 7", 2),
+    ("cover", "SELECT sum(amt) FROM app.jobs WHERE kind = 7", 2),
+    ("pk", "SELECT amt FROM app.jobs WHERE id = 7", 2),
+    ("rare", "SELECT count(*) FROM app.jobs WHERE st = 'SECRETVAL'", 2),
     ("once", "SELECT max(amt) FROM app.orders", 1),
 ]
 
@@ -72,6 +87,7 @@ class WorkloadTest(unittest.TestCase):
         pgexec.run_psql(DSN, f"CREATE DATABASE {DB};")
         cls.dsn = workload.db_dsn(DSN, DB)
         pgexec.run_psql(cls.dsn, SETUP)
+        pgexec.run_psql(cls.dsn, VACUUM)
         pgexec.run_psql(cls.dsn, "SELECT ext.pg_stat_statements_reset();")
         pgexec.run_psql(cls.dsn, "".join("SET search_path = app;" * (n == "no_schema") + f"{s};\n" * k +
                                          "RESET search_path;\n" * (n == "no_schema") for n, s, k in WORK))
@@ -94,8 +110,8 @@ class WorkloadTest(unittest.TestCase):
         self.assertEqual(len(m), 1, f"{where}: {part} → {[x['query'] for x in self.r['queries'] + self.r['skipped']]}")
         return m[0]
 
-    def ddls(self):
-        return [x["ddl"] for x in self.r["indexes"]]
+    def ddls(self, jobs=True):
+        return [x["ddl"] for x in self.r["indexes"] if jobs or x["table"] != "app.jobs"]
 
     # --- 모든 버전 -----------------------------------------------------------
     def test_nothing_changed(self):
@@ -123,6 +139,8 @@ class WorkloadTest(unittest.TestCase):
             doc = f.read()
         keys = set(r) | set(r["summary"]) | {k for s in ("queries", "skipped", "indexes") for x in r[s] for k in x}
         keys |= {k for x in r["queries"] for s in x["skew"] for k in s} | set(r["options"])
+        keys |= set(r["cleanup"]) | {k for x in r["cleanup"]["items"] for k in x}
+        keys |= {k for q in r["queries"] for s in q["skew"] for k in s["partial_index"] or {}}
         keys |= {k for x in r["indexes"] for q in x["queries"] for k in q}
         self.assertEqual([k for k in sorted(keys) if f"`{k}`" not in doc], [])     # 문서에 없는 필드
 
@@ -210,7 +228,7 @@ class WorkloadTest(unittest.TestCase):
     def test_merge(self):
         if not self.generic:
             # 값이 없는 쿼리(amt IS NULL)만 진단되므로 그 후보 하나만 나옴
-            self.assertEqual(self.ddls(), ["CREATE INDEX ON app.orders (amt);"])
+            self.assertEqual(self.ddls(False), ["CREATE INDEX ON app.orders (amt);"])
             return
         on_amt = [x for x in self.r["indexes"] if x["table"] == "app.orders" and "amt" in x["columns"]]
         both = [x for x in on_amt if set(x["columns"]) == {"Region", "amt"}]
@@ -248,7 +266,7 @@ class WorkloadTest(unittest.TestCase):
     def test_size(self):
         for x in self.r["indexes"]:
             self.assertGreater(x["estimated_size_bytes"], 0)
-            self.assertEqual(x["existing_index_count"], 3 if x["table"] == "app.orders" else 0)
+            self.assertEqual(x["existing_index_count"], {"app.orders": 3, "app.jobs": 4}.get(x["table"], 0))
 
     def test_skew(self):
         if not self.generic:
@@ -258,7 +276,64 @@ class WorkloadTest(unittest.TestCase):
         self.assertEqual([(x["table"], x["column"], x["kind"]) for x in s], [("app.orders", "status", "rare")])
         self.assertAlmostEqual(s[0]["assumed_pct"], 50, delta=1)
         self.assertLess(s[0]["rarest_pct"], 3)
-        self.assertEqual([q["query"] for q in self.r["queries"] if q["skew"] and "status" not in q["query"]], [])
+        self.assertEqual([q["query"] for q in self.r["queries"] if q["skew"]
+                          and "status" not in q["query"] and "st = $1" not in q["query"]], [])
+
+    def jobs(self):
+        return [x for x in self.r["indexes"] if x["table"] == "app.jobs"]
+
+    def test_partial_index(self):
+        """값이 없는 조건이라 모든 버전에서 진단됨."""
+        x = [x for x in self.jobs() if x["predicate"]]
+        self.assertEqual([(i["predicate"], i["columns"]) for i in x], [("done_at IS NULL", ["created_at"])])
+        self.assertLess(x[0]["estimated_size_bytes"], 200 * 1024)
+
+    def test_limit_inferred(self):
+        if self.generic:
+            q = self.find("ORDER BY note LIMIT")
+            self.assertEqual([n["code"] for n in q["notes"]], ["limit_inferred"])
+            self.assertEqual(q["plan_type"], "generic")
+
+    def test_include(self):
+        inc = [(x["columns"], x["include"]) for x in self.jobs() if x["include"]]
+        if self.generic:
+            self.assertEqual(len(inc), 1, self.ddls())
+            self.assertEqual((inc[0][0][0], inc[0][1]), ("kind", ["amt"]))
+            # PK 로 1행 찾는 쿼리에는 INCLUDE 를 권하지 않음
+            self.assertEqual(self.find("FROM app.jobs WHERE id = $1")["index_priorities"], [])
+        else:
+            self.assertEqual(inc, [])
+
+    def test_rare_value_partial(self):
+        out = json.dumps(self.r, ensure_ascii=False) + workload.format_report(self.r)
+        self.assertNotIn("SECRETVAL", out)                   # 실제 값은 어디에도 나오면 안 됨
+        if not self.generic:
+            return
+        p = self.find("st = $1")["skew"][0]["partial_index"]
+        self.assertIn("WHERE st = '<드문 값>'", p["ddl_template"])
+        self.assertLess(p["cost_after"], p["cost_before"] * 0.2)
+
+    def test_cleanup(self):
+        c = {x["index"]: x for x in self.r["cleanup"]["items"]}
+        self.assertEqual(c["app.jobs_nouse"]["reasons"], ["unused"])
+        self.assertTrue(c["app.jobs_nouse"]["workload_checked"])
+        self.assertIn("duplicate", c["app.jobs_kind"]["reasons"])
+        self.assertNotIn("app.jobs_pkey", c)
+        for x in c.values():
+            self.assertTrue(x["ddl"].startswith("DROP INDEX CONCURRENTLY app."))
+        if self.generic:
+            self.assertIn("app.orders_ref", c)
+
+    def test_cleanup_keeps_index_in_use(self):
+        """숨기면 진단한 쿼리가 나빠지는 인덱스는 통계가 0 이어도 지우라고 하지 않는다."""
+        pgexec.run_psql(self.dsn, "SELECT count(*) FROM app.jobs WHERE amt < 0 AND id IS NOT NULL;\n" * 2)
+        pgexec.run_psql(self.dsn, "SELECT pg_stat_reset();")           # 쿼리 기록은 남고 사용 횟수만 0
+        r = workload.run(self.dsn, top=50, min_calls=2)
+        names = [x["index"] for x in r["cleanup"]["items"]]
+        if self.generic:
+            self.assertNotIn("app.jobs_nouse", names)
+        else:
+            self.assertIn("app.jobs_nouse", names)           # 쓰는 쿼리를 진단하지 못했으므로 통계대로
 
     def test_in_list_squashed(self):
         if self.ver >= 180000:                               # PG18: IN 목록이 $1 /*, ... */ 로 합쳐짐
