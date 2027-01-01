@@ -37,13 +37,19 @@ CREATE TABLE app.p1 PARTITION OF app.p FOR VALUES FROM ('2024-01-01') TO ('2024-
 CREATE TABLE app.p2 PARTITION OF app.p FOR VALUES FROM ('2024-07-01') TO ('2025-01-01');
 INSERT INTO app.p SELECT g, date '2024-01-01' + g % 360, g % 1000 FROM generate_series(1, 60000) g;
 -- 테스트 도중 통계가 바뀌어 결과가 달라지지 않게
-CREATE TABLE app.jobs (id int PRIMARY KEY, kind int, done_at timestamp, created_at timestamp, st text, amt int);
+CREATE TABLE app.jobs (id int PRIMARY KEY, kind int, done_at timestamp, created_at timestamp, st text, amt int, tag text);
 INSERT INTO app.jobs SELECT g, g % 500, CASE WHEN g % 200 <> 0 THEN timestamp '2024-01-01' END,
-  timestamp '2024-01-01' + g * interval '1 minute', CASE WHEN g % 1000 = 0 THEN 'SECRETVAL' ELSE 'OK' END, g
+  timestamp '2024-01-01' + g * interval '1 minute', CASE WHEN g % 1000 = 0 THEN 'SECRETVAL' ELSE 'OK' END, g, CASE WHEN g % 1000 = 1 THEN 'SECRETVAL' ELSE 'OK' END
   FROM generate_series(1, 100000) g;
 CREATE INDEX jobs_kind ON app.jobs (kind);
 CREATE INDEX jobs_kind2 ON app.jobs (kind, id);
 CREATE INDEX jobs_nouse ON app.jobs (amt, id);
+-- city 를 알면 region, zip 이 정해지는 테이블 / 서로 무관한 테이블
+CREATE TABLE app.addr (id int, city int, region int, zip int, pad text);
+INSERT INTO app.addr SELECT g, g % 200, (g % 200) / 20, g % 200, repeat('x', 50) FROM generate_series(1, 60000) g;
+CREATE TABLE app.free (a int, b int);
+INSERT INTO app.free SELECT g % 200, (g / 200) % 10 FROM generate_series(1, 60000) g;
+ALTER TABLE app.addr SET (autovacuum_enabled = off); ALTER TABLE app.free SET (autovacuum_enabled = off);
 ALTER TABLE app.jobs SET (autovacuum_enabled = off);
 ALTER TABLE app.orders SET (autovacuum_enabled = off);
 ALTER TABLE app.p1 SET (autovacuum_enabled = off);
@@ -75,6 +81,10 @@ WORK = [
     ("cover", "SELECT sum(amt) FROM app.jobs WHERE kind = 7", 2),
     ("pk", "SELECT amt FROM app.jobs WHERE id = 7", 2),
     ("rare", "SELECT count(*) FROM app.jobs WHERE st = 'SECRETVAL'", 2),
+    ("rare_rows", "SELECT id, amt FROM app.jobs WHERE tag = 'SECRETVAL'", 2),
+    ("tied", "SELECT id, pad FROM app.addr WHERE city = 7 AND region = 0 AND zip = 7", 2),
+    ("tied_group", "SELECT city, zip, count(*) FROM app.addr GROUP BY city, zip", 2),
+    ("free", "SELECT * FROM app.free WHERE a = 7 AND b = 3", 2),
     ("once", "SELECT max(amt) FROM app.orders", 1),
 ]
 
@@ -140,6 +150,9 @@ class WorkloadTest(unittest.TestCase):
         keys |= {k for x in r["queries"] for s in x["skew"] for k in s} | set(r["options"])
         keys |= set(r["cleanup"]) | {k for x in r["cleanup"]["items"] for k in x}
         keys |= {k for q in r["queries"] for s in q["skew"] for k in s["partial_index"] or {}}
+        keys |= {k for q in r["queries"] for s in q["skew"] for k in s["by_value"] or {}}
+        keys |= {k for x in r["statistics"] for k in x} | {k for x in r["statistics"] for q in x["queries"] for k in q}
+        keys |= {k for n in r["cleanup"]["nodes"] for k in n}
         keys |= {k for x in r["indexes"] for q in x["queries"] for k in q}
         self.assertEqual([k for k in sorted(keys) if f"`{k}`" not in doc], [])     # 문서에 없는 필드
 
@@ -267,7 +280,42 @@ class WorkloadTest(unittest.TestCase):
         self.assertAlmostEqual(s[0]["assumed_pct"], 50, delta=1)
         self.assertLess(s[0]["rarest_pct"], 3)
         self.assertEqual([q["query"] for q in self.r["queries"] if q["skew"]
-                          and "status" not in q["query"] and "st = $1" not in q["query"]], [])
+                          and not any(c in q["query"] for c in ("status", "st = $1", "tag"))], [])
+
+    def test_values_in_score(self):
+        """호출당 반환 행 수로 드문 값을 조회한다는 것을 알아내고, 그 값 기준으로 인덱스를 추천한다."""
+        q = self.find("SELECT id, amt FROM app.jobs WHERE tag = $1")
+        v = q["skew"][0]["by_value"]
+        self.assertEqual(v["basis"], "rows")
+        self.assertLess(v["common_share_pct"], 1)
+        self.assertLess(v["rare_cost_after"], v["rare_cost"] * 0.2)
+        self.assertAlmostEqual(v["common_cost_after"], v["common_cost"], delta=v["common_cost"] * 0.05)
+        self.assertIn("tag", [x["columns"][0] for x in self.jobs()])
+        self.assertTrue(q["index_priorities"])
+        v = self.find("count(*) FROM app.orders WHERE status = $1")["skew"][0]["by_value"]
+        self.assertEqual(v["basis"], "frequency")                # 집계라 행 수로는 알 수 없음
+        self.assertAlmostEqual(v["common_share_pct"], 99, delta=1)
+
+    def test_statistics(self):
+        s = {(x["table"], x["kind"]): x for x in self.r["statistics"]}
+        # orders 는 amt(g % 1000) 를 알면 Region(g % 50) 이 정해짐. 무관한 컬럼(app.free)은 제외
+        self.assertEqual(set(s), {("app.addr", "dependencies"), ("app.addr", "ndistinct"), ("app.orders", "dependencies")})
+        self.assertEqual(s["app.addr", "dependencies"]["columns"], ["city", "region", "zip"])
+        before = s["app.addr", "dependencies"]["queries"][0]
+        self.assertLess(before["estimated_rows"], before["actual_rows"] / 10)
+        try:
+            for x in s.values():                                 # 추천 그대로 실행되고 추정이 맞아야 함
+                pgexec.run_psql(self.dsn, x["ddl"] + x["analyze"])
+            ex = workload.Explainer(self.dsn)
+            rows = [r["Plan"]["Plan Rows"] for r in ex.run([
+                {"sql": q, "generic": False} for q in ("SELECT id FROM app.addr WHERE city = 7 AND region = 0 AND zip = 7",
+                                                       "SELECT city, zip, count(*) FROM app.addr GROUP BY city, zip")])[0]]
+            self.assertAlmostEqual(rows[0], 300, delta=60)
+            self.assertAlmostEqual(rows[1], 200, delta=20)
+            self.assertEqual(workload.run(self.dsn, top=50, min_calls=2)["statistics"], [])      # 이미 있으면 다시 권하지 않음
+        finally:
+            pgexec.run_psql(self.dsn, "".join(f"DROP STATISTICS {x['ddl'].split()[2]};" for x in s.values())
+                            + "ANALYZE app.addr; ANALYZE app.orders;")
 
     def jobs(self):
         return [x for x in self.r["indexes"] if x["table"] == "app.jobs"]
@@ -293,7 +341,7 @@ class WorkloadTest(unittest.TestCase):
     def test_rare_value_partial(self):
         out = json.dumps(self.r, ensure_ascii=False) + workload.format_report(self.r)
         self.assertNotIn("SECRETVAL", out)                   # 실제 값은 어디에도 나오면 안 됨
-        p = self.find("st = $1")["skew"][0]["partial_index"]
+        p = self.find("count(*) FROM app.jobs WHERE st = $1")["skew"][0]["partial_index"]
         self.assertIn("WHERE st = '<드문 값>'", p["ddl_template"])
         self.assertLess(p["cost_after"], p["cost_before"] * 0.2)
 

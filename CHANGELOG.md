@@ -2,6 +2,15 @@
 
 버전은 `setup.py` 와 `manifest.json` 의 `version`, git 태그 `vX.Y.Z`, 릴리스 파일 `pgtune-X.Y.Z.tar.gz` 가 모두 같습니다.
 
+## [0.9.0] - 2027-01-02
+
+- **HA 전체 노드로 미사용 인덱스 판정**: `workload` / `index-check` 에 `--node` 추가. 스탠바이에서만 쓰는 인덱스를 지우라고 하지 않음.
+  확인하지 못한 노드가 있으면 몇 개인지 알리고 경고 유지. 다른 클러스터의 DSN 은 거부
+- **값 쏠림을 점수에 반영**: `컬럼 = $1` 의 분포가 크게 치우쳐 있으면 통계의 흔한 값 / 드문 값으로 각각 계산해 가중 평균.
+  비율은 호출당 반환 행 수로 계산하고, 알 수 없으면 값의 빈도를 따름. 드문 값만 조회하는 쿼리의 인덱스를 놓치던 문제가 없어짐
+- **`CREATE STATISTICS` 추천**: 추정과 실제 행 수가 10배 이상 다르고 표본에서 컬럼 상관이 확인될 때만. `tune --analyze` 에도 적용
+- JSON 추가: `statistics`, `queries[].skew[].by_value`, `cleanup.nodes`, `cleanup.nodes_missing`, `cleanup.items[].idx_scan_by_node` (`schema_version` 1 그대로)
+
 ## [0.8.0] - 2027-01-01
 
 0.6.0, 0.7.0 은 따로 릴리스하지 않고 이 버전에 합쳤습니다.

@@ -58,7 +58,7 @@ pip3 install .                    # 또는 설치 → pgtune 명령
 
 ### 워크로드 진단 (`workload`)
 
-pg_stat_statements 상위 N개 쿼리를 한 번에 진단합니다. 쿼리는 실행하지 않고 EXPLAIN 만 하며, 추천 SQL 도 출력만 합니다.
+pg_stat_statements 상위 N개 쿼리를 한 번에 진단합니다. 쿼리는 실행하지 않고 EXPLAIN 만 하며(확장 통계 확인 때만 테이블 일부를 읽음), 추천 SQL 도 출력만 합니다.
 
 ```bash
 python3 pgtune.py workload --dsn "host=10.0.0.1 dbname=app user=pgtune" --top 20
@@ -73,6 +73,7 @@ python3 pgtune.py workload --dsn "..." --format json --no-log > result.json
 | `--min-calls N` | 10 | 이 횟수 이상 호출된 쿼리만 |
 | `--db NAME` | 접속한 DB | 진단할 DB. pg_stat_statements 는 `--dsn` 의 DB 에서 읽음 (hypopg 는 진단할 DB 에 필요) |
 | `--search-path` | 서버 기본 | 스키마를 생략한 쿼리를 해석할 경로 |
+| `--node DSN` | 없음 | HA 의 다른 노드. 여러 번 지정. `--dsn` 과 다른 부분만 적어도 됨 (`--node "host=10.0.0.2"`) |
 | `--write-cost-us N` | 10 | 인덱스 1개가 쓰기 1행에 더하는 시간 가정(마이크로초). 0 이면 쓰기 부담 무시 |
 
 **`$1` 이 있는 쿼리** (pg_stat_statements 는 값을 `$1` 로 바꿔 저장합니다)
@@ -121,16 +122,36 @@ python3 pgtune.py workload --dsn "..." --format json --no-log > result.json
 **값 쏠림**
 
 일반 계획은 평균적인 값 하나로 계산합니다. 예: `status` 가 B 99%, A 1% 면 50% 로 봅니다.
-`컬럼 = $1` 조건의 분포를 `pg_stats` 에서 확인해, 차이가 크면 그 쿼리에 비율과 함께 표시합니다. 표시만 하고 점수는 바꾸지 않습니다.
+`컬럼 = $1` 조건의 분포를 `pg_stats` 에서 확인해, 차이가 크면 통계에 있는 흔한 값과 드문 값을 각각 넣어 cost 를 구하고 가중 평균을 점수에 씁니다.
+
+- 비율은 호출당 반환 행 수로 계산합니다. 1,000행짜리 값과 1행짜리 값이 있는데 호출마다 1행이 나왔다면 드문 값만 조회한 것입니다
+- 집계나 `LIMIT` 이 있어 행 수로 알 수 없으면 값의 빈도만큼 조회한다고 가정합니다 (어느 쪽인지 리포트에 표시)
+- 쿼리에 쏠린 컬럼이 여럿이면 차이가 가장 큰 것 하나만 반영합니다
+- 실제 값은 DB 안의 EXPLAIN 에만 쓰고 출력하지 않습니다
+
+**HA 구성 (`--node`)**
+
+`idx_scan` 은 노드마다 따로 셉니다. 스탠바이에서만 쓰는 조회용 인덱스는 프라이머리에서 0 으로 보입니다. 나머지 노드를 모두 알려 주면 합쳐서 판단합니다.
+
+```bash
+python3 pgtune.py workload --dsn "host=10.0.0.1 dbname=app user=pgtune" --node "host=10.0.0.2" --node "host=10.0.0.3"
+```
+
+물리 복제 노드만 됩니다. 복제 연결 수보다 적게 지정하면 빠진 노드 수와 함께 경고합니다. 쿼리 목록(pg_stat_statements)은 `--dsn` 노드 것만 봅니다.
+
+**확장 통계 (`CREATE STATISTICS`)**
+
+플래너는 `city = ? AND region = ?` 를 서로 무관하다고 보고 행 수를 훨씬 적게 추정합니다. 추정과 호출당 실제 행 수가 10배 이상 다르면,
+테이블을 최대 3만 행만 읽어(`TABLESAMPLE`) 컬럼끼리 정말 얽혀 있는지 확인한 뒤 추천합니다. 파티션 테이블은 제외합니다.
 
 **한계**
 
-- 쏠림 표시는 `=` 조건만 봅니다. 범위 조건의 쏠림과 여러 컬럼의 상관관계는 반영되지 않습니다
+- 쏠림은 `=` 조건만 봅니다. 범위 조건의 쏠림은 반영되지 않습니다
 - 실제 실행시간이 아니라 cost 비교입니다. 적용 전에 실제 값으로 `tune --analyze` 확인을 권장합니다
 - `LIMIT $1` 은 호출마다 반환 행 수가 같을 때만 실제 값으로 바꿔 진단합니다. 아니면 플래너가 전체의 10% 를 읽는다고 가정합니다 (해당 쿼리에 표시)
 - PG18 부터 `IN (1,2,3)` 은 목록이 하나로 합쳐져 저장되어 cost 가 실제보다 낮게 나올 수 있습니다 (해당 쿼리에 표시)
 - DELETE, VACUUM, WAL 증가와 `WITH` / 트리거 / 함수 안의 쓰기는 부담에 넣지 않습니다. 인덱스 크기는 표시만 합니다
-- superuser 로 실행하면 pgtune 의 EXPLAIN 은 pg_stat_statements 에 남지 않습니다. 일반 계정이면 진단한 쿼리마다 몇 개씩 남습니다 (반복 실행해도 늘지 않음). PG15 이하에서는 그 안에 드문 값 확인에 쓴 실제 값이 포함될 수 있습니다
+- superuser 로 실행하면 pgtune 의 EXPLAIN 은 pg_stat_statements 에 남지 않습니다. 일반 계정이면 진단한 쿼리마다 몇 개씩 남습니다 (반복 실행해도 늘지 않음). PG15 이하에서는 그 안에 값 쏠림 확인에 쓴 실제 값이 포함될 수 있습니다
 - UPDATE / DELETE 는 EXPLAIN 만 해도 그 테이블의 쓰기 권한이 필요합니다. 읽기 전용 계정이면 건너뛰고 이유를 표시합니다
 
 JSON 형식은 [docs/workload_json.md](docs/workload_json.md).
@@ -204,8 +225,8 @@ python3 pgtune.py compare --before before.json --dsn "host=new dbname=app user=p
   -- hypopg 함수는 기본적으로 PUBLIC 실행 가능. pg_hint_plan 실험만 superuser 필요
   ```
 - 인덱스 추천은 cost(추정) 기준입니다. `tune` / `verify` 는 **쓰기 부하(INSERT/UPDATE 비용)를 반영하지 않습니다** (`workload` 만 추정치로 반영).
-- `index-check` 의 `idx_scan` 은 그 노드 통계입니다. 스탠바이가 있으면 리포트에 경고가 붙으며,
-  스탠바이에서 조회용으로 쓰는 인덱스일 수 있으니 모든 노드에서 확인 후 판단하세요.
+- `index-check` 의 `idx_scan` 은 그 노드 통계입니다. 스탠바이가 있으면 `--node` 로 모두 지정하세요.
+  빠진 노드가 있으면 리포트에 경고가 붙습니다.
 
 ---
 
@@ -221,6 +242,7 @@ DSN 비밀번호는 마스킹, 디렉토리 0700 / 파일 0600.
 ```bash
 python3 -m unittest discover -s tests -v                       # 단위 테스트 (DB 불필요)
 PGTUNE_TEST_DSN="host=/tmp port=5432 user=postgres dbname=postgres" \
+  PGTUNE_TEST_STANDBY="host=/tmp port=5433 user=postgres dbname=postgres" \
   python3 -m unittest discover -s tests -v                     # 실제 PG (테스트 서버에서만: pgtune_it 스키마, pgtune_wl / pgtune_up DB 생성 후 삭제, pg_stat_statements 초기화)
 ```
 
@@ -247,7 +269,7 @@ GitHub Actions 에서 PostgreSQL 13 ~ 19 + hypopg + pg_stat_statements 로 자�
 
 - 일반 B-tree 후보 4개는 두 도구 추천이 같음
 - pgtune 만: 표현식 인덱스(hypopg 검증), 규칙 진단(함수/LIKE/캐스트 등)과 쿼리 수정 권고, pg_hint_plan / SET 실험
-- pg_qualstats 만: **실제 실행된 조건절 값**의 통계를 봄 (pgtune `workload` 는 일반 계획이라 값 쏠림을 모름)
+- pg_qualstats 만: **실제 실행된 조건절 값**의 통계를 봄 (pgtune `workload` 는 통계의 흔한 값 / 드문 값과 반환 행 수로 추정)
 - 둘 다 못 함: trigram GIN 검증 (hypopg 가 GIN 미지원)
 
 ### 기능 비교

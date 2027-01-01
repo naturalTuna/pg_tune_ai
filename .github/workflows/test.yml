@@ -21,6 +21,7 @@ jobs:
     env:
       PG: ${{ matrix.pg }}
       PGTUNE_TEST_DSN: "host=127.0.0.1 port=5518 user=postgres password=ci-only dbname=postgres"
+      PGTUNE_TEST_STANDBY: "host=127.0.0.1 port=5519 user=postgres password=ci-only dbname=postgres"
     steps:
       - uses: actions/checkout@v6
       - name: PostgreSQL + hypopg 설치
@@ -33,6 +34,15 @@ jobs:
           sudo pg_conftool "$PG" ci set shared_preload_libraries pg_stat_statements   # workload 테스트용
           sudo pg_ctlcluster "$PG" ci start
           sudo -u postgres psql -p 5518 -c "ALTER USER postgres PASSWORD 'ci-only'"
+      - name: 스탠바이 (HA 노드 합산 테스트용)
+        run: |
+          D=/var/lib/postgresql/standby
+          BIN="/usr/lib/postgresql/$PG/bin"
+          sudo -u postgres "$BIN/pg_basebackup" -p 5518 -D "$D" -R -X stream -c fast
+          # Debian 은 설정 파일이 데이터 디렉토리 밖에 있어 따로 만들어 준다
+          echo "listen_addresses = '127.0.0.1'" | sudo -u postgres tee "$D/postgresql.conf" >/dev/null
+          echo "host all all 127.0.0.1/32 trust" | sudo -u postgres tee "$D/pg_hba.conf" >/dev/null
+          sudo -u postgres "$BIN/pg_ctl" -D "$D" -w -l /tmp/standby.log -o "-p 5519 -k /tmp" start
       - name: 단위 + 통합 테스트
         run: |
           python3 -m unittest discover -s tests -v 2>&1 | tee "$RUNNER_TEMP/test.log"

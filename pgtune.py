@@ -35,6 +35,7 @@ import sys
 from dataclasses import asdict
 
 import analyzer
+import extstats
 import verifier
 import hint_verifier
 import stats_check
@@ -84,7 +85,7 @@ def recommended_indexes(verified) -> list:
     return out
 
 
-def _summary(res, stats, verified, exps) -> list:
+def _summary(res, stats, verified, exps, ext=()) -> list:
     """우선순위 추천: 근본 원인(인덱스/쿼리/통계) → 설정 → 힌트(최후 수단)."""
     recs = []
     for v in recommended_indexes(verified):
@@ -101,9 +102,12 @@ def _summary(res, stats, verified, exps) -> list:
             if a not in seen:
                 seen.add(a)
                 recs.append(("통계", f"{a}  ({'; '.join(s['issues'])})"))
-    if any(f["rule"] == "bad_estimate" for f in res["findings"]) and not seen:
-        recs.append(("통계", "추정 행수 오차가 큼 — 조건 컬럼들 간 상관관계면 "
-                            "CREATE STATISTICS ... (dependencies, ndistinct) ON col1, col2 FROM tbl;"))
+    for x in ext:
+        recs.append(("통계", f"{x['ddl']}  {x['analyze']}  (추정 {x['estimated_rows']:,}행, 실제 {x['actual_rows']:,.0f}행. "
+                            f"표본에서 컬럼 상관 {x['correlation_pct']:.0f}% 확인)"))
+    if any(f["rule"] == "bad_estimate" for f in res["findings"]) and not seen and not ext:
+        recs.append(("통계", "추정 행수 오차가 큼 — ANALYZE 후에도 같으면 default_statistics_target 을 높이거나 "
+                            "조건식을 단순하게 바꿔 볼 것"))
     for r in exps.get("results", []):
         if r.get("kind") == "setting" and str(r.get("verdict", "")).startswith("✅"):
             recs.append(("설정", f"{r['label']}  — {r['verdict']}  (세션 / 해당 쿼리 단위 적용 권장)"))
@@ -115,7 +119,7 @@ def _summary(res, stats, verified, exps) -> list:
     return recs
 
 
-def _tune_report(res, stats, verified, failed, exps, analyze) -> str:
+def _tune_report(res, stats, verified, failed, exps, analyze, ext=()) -> str:
     L = [analyzer.format_report(res), "", stats_check.format_report(stats), "",
          "=== 인덱스 후보 검증 (hypopg) ==="]
     if failed:
@@ -126,7 +130,7 @@ def _tune_report(res, stats, verified, failed, exps, analyze) -> str:
     elif not failed:
         L.append("  검증할 인덱스 후보 없음")
     L += ["", hint_verifier.format_results(exps, analyze), "", "=== 추천 (우선순위) ==="]
-    recs = _summary(res, stats, verified, exps)
+    recs = _summary(res, stats, verified, exps, ext)
     if not recs:
         L.append("  뚜렷한 개선 항목 없음 — 이미 적절한 플랜이거나, 데이터량/하드웨어 문제일 수 있음.")
     for i, (cat, txt) in enumerate(recs, 1):
@@ -147,9 +151,10 @@ def cmd_tune(a) -> int:
     stats = stats_check.check(a.dsn, res["relations"]) if not a.no_stats else []
     verified, failed = ([], []) if a.no_hypo else _verify_indexes(a.dsn, a.sql, res["index_candidates"])
     exps = hint_verifier.run_all(a.dsn, a.sql, res, root, analyze, use_hint=not a.no_hint)
-    report = _tune_report(res, stats, verified, failed, exps, analyze)
+    ext = extstats.for_actual_plan(a.dsn, root["Plan"]) if analyze and not a.no_stats else []
+    report = _tune_report(res, stats, verified, failed, exps, analyze, ext)
     if a.format == "json":
-        print(json.dumps({"diagnosis": res, "stats": stats,
+        print(json.dumps({"diagnosis": res, "stats": stats, "extended_statistics": ext,
                           "index_verified": [asdict(v) for v in verified],
                           "recommended_indexes": [v.index_ddl for v in recommended_indexes(verified)],
                           "index_failed": failed, "experiments": exps},
@@ -204,14 +209,14 @@ def cmd_stats(a) -> int:
 
 
 def cmd_index_check(a) -> int:
-    issues = index_check.diagnose(a.dsn, a.min_scans, a.exact_bloat)
+    issues = index_check.diagnose(a.dsn, a.min_scans, a.exact_bloat, a.node)
     print(json.dumps([asdict(i) for i in issues], ensure_ascii=False, indent=2) if a.format == "json"
           else index_check.format_report(issues))
     return 0
 
 
 def cmd_workload(a) -> int:
-    r = workload.run(a.dsn, a.db, a.top, a.sort, a.min_calls, a.search_path, a.write_cost_us)
+    r = workload.run(a.dsn, a.db, a.top, a.sort, a.min_calls, a.search_path, a.write_cost_us, a.node)
     report = workload.format_report(r)
     print(json.dumps(r, ensure_ascii=False, indent=2) if a.format == "json" else report)
     if not a.no_log:
@@ -273,6 +278,9 @@ def build_parser():
             sp.add_argument("--sql", required=True)
         sp.add_argument("--format", choices=["text", "json"], default="text")
 
+    node_help = ("HA 의 다른 노드 (여러 번 지정). 미사용 인덱스를 모든 노드의 사용 횟수로 판단. "
+                 "--dsn 과 다른 부분만 적어도 됨. 예: --node \"host=10.0.0.2\" --node \"host=10.0.0.3\"")
+
     def analyze_opt(sp):
         g = sp.add_mutually_exclusive_group()
         g.add_argument("--analyze", action="store_true", help="실제 실행해서 실측 비교 (DML 은 ROLLBACK)")
@@ -296,6 +304,7 @@ def build_parser():
     w.add_argument("--search-path", help="스키마를 생략한 쿼리를 해석할 search_path (예: app,public)")
     w.add_argument("--write-cost-us", type=_non_negative, default=workload.WRITE_COST_US,
                    help="인덱스 1개가 쓰기 1행에 더하는 시간 가정, 마이크로초 (기본 10, 0 이면 쓰기 부담 무시)")
+    w.add_argument("--node", action="append", help=node_help)
     w.add_argument("--no-log", action="store_true")
     w.set_defaults(func=cmd_workload)
 
@@ -343,6 +352,7 @@ def build_parser():
     c = sub.add_parser("index-check", help="DB 전체 인덱스 점검")
     common(c, need_sql=False); c.add_argument("--min-scans", type=int, default=50)
     c.add_argument("--exact-bloat", action="store_true", help="pgstatindex 로 블로트 실측 (인덱스 전체 읽음)")
+    c.add_argument("--node", action="append", help=node_help)
     c.set_defaults(func=cmd_index_check)
     return p
 

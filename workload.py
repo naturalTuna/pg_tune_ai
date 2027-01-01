@@ -23,7 +23,9 @@ import uuid
 from datetime import datetime, timezone
 
 import analyzer
+import extstats
 import index_check
+import nodes
 import pgexec
 import sqlguard
 import verifier
@@ -41,8 +43,8 @@ SORTS = {"total": "total_ms", "mean": "total_ms / greatest(calls, 1)", "calls": 
 SORT_LABEL = {"total": "총 실행시간", "mean": "평균 실행시간", "calls": "호출 수"}
 
 LIMITS = {
-    "generic_plan": "$n 쿼리는 값을 모르는 일반 계획으로 진단 — 값 쏠림(특정 값만 아주 적거나 많은 경우)이 반영되지 않음. "
-                    "쏠림이 큰 = 조건은 쿼리별로 따로 표시",
+    "generic_plan": "$n 쿼리는 값을 모르는 일반 계획으로 진단. = 조건의 값 쏠림이 크면 통계의 흔한 값 / 드문 값으로 "
+                    "계산해 반영하지만, 범위 조건의 쏠림은 반영되지 않음",
     "estimate_only": "쿼리를 실행하지 않음 — 실제 실행시간이 아니라 플래너 cost(추정) 비교. "
                      "절감 시간은 총 실행시간 × cost 감소율로 계산한 추정치",
     "write_cost": "쓰기 부담은 pg_stat_statements 에 남은 쓰기 행 수 × 행당 가정 시간(--write-cost-us)으로 계산한 추정치. "
@@ -274,7 +276,9 @@ STATS_Q = """
 SELECT coalesce(json_agg(json_build_object('rel', r.rel, 'col', r.col, 'nd',
          CASE WHEN s.n_distinct < 0 THEN -s.n_distinct * greatest(c.reltuples, 0) ELSE s.n_distinct END,
          'nulls', s.null_frac, 'freqs', s.most_common_freqs,
-         -- 가장 드문 값. partial 인덱스 비교에만 쓰고 결과에는 절대 넣지 않는다
+         -- 아래 값 3개는 DB 안의 EXPLAIN 에만 쓰고 결과에는 절대 넣지 않는다
+         'common_val', (s.most_common_vals::text::text[])[1],
+         'other_val', (s.histogram_bounds::text::text[])[(cardinality(s.histogram_bounds::text::text[]) + 1) / 2],
          'rare_val', (s.most_common_vals::text::text[])[(SELECT i FROM unnest(s.most_common_freqs) WITH ORDINALITY u(f, i)
                                                          ORDER BY f, i LIMIT 1)])), '[]')
 FROM json_to_recordset(:'pgtune_c'::json) r(rel text, col name)
@@ -285,7 +289,8 @@ JOIN pg_stats s ON s.schemaname = n.nspname AND s.tablename = c.relname AND s.at
 
 
 def skew_of(nd: float, nulls: float, freqs: list | None) -> dict | None:
-    """{kind, avg, rare, common} (0 ~ 1). rare: 평균으로는 흔해 보이지만 드문 값이 있음 / common: 그 반대."""
+    """{kind, avg, rare, common, share} (0 ~ 1). rare: 평균으로는 흔해 보이지만 드문 값이 있음 / common: 그 반대.
+    share: 흔한 값들이 차지하는 행의 비율."""
     if not freqs or not nd or nd < 2:
         return None
     avg = (1 - nulls) / nd
@@ -294,10 +299,14 @@ def skew_of(nd: float, nulls: float, freqs: list | None) -> dict | None:
     if left >= 1:
         rare = min(rare, max(1 - nulls - sum(freqs), 0) / left)
     common = max(freqs)
+    total = max(1 - nulls, 1e-9)
+    rest = max(total - sum(freqs), 0)           # 목록에 없는 값들이 차지하는 비율
     if avg >= 0.05 and rare <= avg / 10:
-        return {"kind": "rare", "avg": avg, "rare": rare, "common": common}
+        few = sum(f for f in freqs if f <= avg / 10) + (rest if left >= 1 and rest / left <= avg / 10 else 0)
+        return {"kind": "rare", "avg": avg, "rare": rare, "common": common, "share": 1 - min(few / total, 1)}
     if common >= 0.1 and common >= avg * 10:
-        return {"kind": "common", "avg": avg, "rare": rare, "common": common}
+        return {"kind": "common", "avg": avg, "rare": rare, "common": common,
+                "share": min(sum(f for f in freqs if f >= avg * 10) / total, 1)}
     return None
 
 
@@ -333,28 +342,134 @@ def find_skew(dsn: str, queries: list, tables: dict) -> None:
     if pairs:
         for s in json.loads(pgexec.run_psql(dsn, STATS_Q, {"pgtune_c": json.dumps(
                 [{"rel": r, "col": c} for r, c in pairs])})):
-            stats[(s["rel"], s["col"])] = (skew_of(s["nd"], s["nulls"], s["freqs"]), s["rare_val"])
+            left = (s["nd"] or 0) - len(s["freqs"] or [])
+            stats[(s["rel"], s["col"])] = (skew_of(s["nd"], s["nulls"], s["freqs"]), s["rare_val"], s["common_val"],
+                                           s["other_val"] if left >= 1 and s["other_val"] is not None else s["rare_val"])
     for q in queries:
         q["skew"], seen = [], set()
         for rel, col, seq, param in eqs[id(q)]:
-            k, rare_val = stats.get((rel, col), (None, None))
+            k, rare_val, common_val, few_val = stats.get((rel, col), (None,) * 4)
             root = (tables.get(rel) or {}).get("root") or rel
             # 드문 값 문제는 지금 전체 스캔일 때만 의미가 있음. 파티션은 부모 기준으로 한 번만
             if not k or (k["kind"] == "rare" and not seq) or (root, col) in seen:
                 continue
             seen.add((root, col))
             if k["kind"] == "rare":
-                msg = (f"{col} 은 값 쏠림이 심함 — 일반 계획은 {_pct(k['avg'])} 로 보지만 드문 값은 {_pct(k['rare'])}. "
-                       f"드문 값을 주로 조회하면 인덱스가 유리할 수 있음 (그 값만 담는 partial 인덱스 포함)")
+                msg = (f"{col} 은 값 쏠림이 심함 — 일반 계획의 가정 {_pct(k['avg'])}, 가장 드문 값 {_pct(k['rare'])}. "
+                       f"드문 값을 주로 조회하면 인덱스가 유리할 수 있음")
             else:
-                msg = (f"{col} 은 값 쏠림이 심함 — 일반 계획은 {_pct(k['avg'])} 로 보지만 가장 흔한 값은 {_pct(k['common'])}. "
-                       f"흔한 값으로 조회하면 인덱스 효과가 추정보다 작을 수 있음")
+                msg = (f"{col} 은 값 쏠림이 심함 — 일반 계획의 가정 {_pct(k['avg'])}, 가장 흔한 값 {_pct(k['common'])}. "
+                       f"흔한 값으로 조회하면 인덱스 효과가 작음")
             q["skew"].append({"table": root, "column": col, "kind": k["kind"],
                               "assumed_pct": round(k["avg"] * 100, 4), "rarest_pct": round(k["rare"] * 100, 4),
                               "commonest_pct": round(k["common"] * 100, 4),
-                              "message": msg + ". 실제 값으로 tune --sql 확인 권장", "partial_index": None})
+                              "message": msg, "by_value": None, "partial_index": None})
+            if param and common_val is not None and few_val is not None and common_val != few_val:
+                # 한 쿼리에 쏠린 컬럼이 여럿이면 차이가 가장 큰 것 하나만 값을 넣어 본다
+                gap = k["common"] / max(k["rare"], 1e-9)
+                if gap > q.get("_values", (0,))[0]:
+                    q["_values"] = (gap, q["skew"][-1], param, common_val, few_val, k["share"])
             if k["kind"] == "rare" and param and rare_val is not None and min(k["rare"], 1) > 0:
                 q.setdefault("_rare", []).append((q["skew"][-1], param, rare_val))
+
+
+_COUNTLESS = ("Aggregate", "Group", "Unique", "Limit", "SetOp", "WindowAgg")
+
+
+def returned_rows(plan: dict) -> float | None:
+    """쿼리가 돌려줄(또는 고칠) 행 수 추정. 집계나 LIMIT 이 있으면 행 수로 조건의 비율을 알 수 없으므로 None."""
+    if plan.get("Node Type") == "ModifyTable":
+        plan = (plan.get("Plans") or [{}])[0]
+    if any(n.get("Node Type") in _COUNTLESS for n in analyzer.walk(plan)):
+        return None
+    return float(plan.get("Plan Rows", 0))
+
+
+def common_share(actual: float, common: float | None, few: float | None, share: float) -> tuple:
+    """(흔한 값으로 조회하는 비율, 근거). 호출당 행 수가 두 경우 사이 어디인지로 계산하고,
+    행 수로 알 수 없으면 값의 빈도만큼 조회한다고 가정한다."""
+    if common is None or few is None or common < 2 * max(few, 1):
+        return share, "frequency"
+    return min(max((actual - few) / (common - few), 0.0), 1.0), "rows"
+
+
+def apply_values(dsn: str, ex: Explainer, queries: list) -> None:
+    """쏠림이 큰 $n 에 통계의 흔한 값 / 드문 값을 넣어 본다. 이 쿼리의 cost 는 두 cost 의 가중 평균이 된다.
+    q["variants"] = [(비중, {sql, generic})...]"""
+    for q in queries:
+        if "_values" not in q:
+            continue
+        _, info, param, common, few, share = q.pop("_values")
+        rx = re.compile(rf"(?<![\w$])\${param}(?!\d)")
+        trial = []
+        for val in (common, few):
+            lit = "'" + val.replace("'", "''") + "'"
+            sql = _sub_code(rx, lambda m: lit, q["sql"])
+            trial.append({"sql": sql, "generic": has_params(sql)})
+        try:
+            roots = ex.run(trial)[0]
+        except (RuntimeError, ValueError):
+            continue                     # 값이 그 자리에 안 맞는 형태 → 일반 계획 그대로
+        est = [returned_rows(r["Plan"]) for r in roots]
+        p, basis = common_share(q["rows"] / max(q["calls"], 1), est[0], est[1], share)
+        q["variants"] = [(p, trial[0]), (1 - p, trial[1])]
+        costs = [verifier.top_cost(r["Plan"]) for r in roots]
+        q["cost"] = p * costs[0] + (1 - p) * costs[1]
+        q["est_rows"] = None if None in est else p * est[0] + (1 - p) * est[1]
+        info["by_value"] = {"common_share_pct": round(p * 100, 1), "basis": basis,
+                            "common_cost": costs[0], "rare_cost": costs[1],
+                            "common_cost_after": None, "rare_cost_after": None}
+        # 드문 값일 때만 나오는 후보도 비교 대상에 넣는다
+        for r in roots:
+            res = analyzer.analyze_plan(r, dsn=dsn, generic=q["generic"])
+            for c in res["index_candidates"]:
+                item = {"rel": _full(c["relation"]), "cols": c["columns"]}
+                if item not in q["cands"]:
+                    q["cands"].append(item)
+
+
+def measure(ex: Explainer, queries: list, ddls: list, hide: list | None = None) -> tuple:
+    """queries 를 한 번에 EXPLAIN → ({queryid: cost}, {queryid: 마지막 ddl 을 썼는지}, {queryid: 값별 cost})"""
+    flat, parts = [], []
+    for q in queries:
+        vs = q.get("variants") or [(1.0, q)]
+        parts.append((q["queryid"], [w for w, _ in vs], len(flat)))
+        flat += [v for _, v in vs]
+    roots, oids = ex.run(flat, ddls, hide)
+    cost, used, each = {}, {}, {}
+    for qid, ws, at in parts:
+        plans = [r["Plan"] for r in roots[at:at + len(ws)]]
+        each[qid] = [verifier.top_cost(p) for p in plans]
+        cost[qid] = sum(w * c for w, c in zip(ws, each[qid]))
+        used[qid] = bool(oids) and any(_uses(p, oids[-1]) for p in plans)
+    return cost, used, each
+
+
+STAT_LABEL = {"dependencies": "= 조건 컬럼끼리 얽혀 있음", "ndistinct": "GROUP BY 조합 수가 실제보다 많게 추정됨"}
+
+
+def suggest_statistics(dsn: str, queries: list) -> list:
+    """추정 행 수와 호출당 실제 행 수가 크게 다른 쿼리에서 CREATE STATISTICS 가 도움 될 곳을 찾는다."""
+    found, cache = {}, {}
+    for q in queries:
+        plan = q["plan"]
+        body = (plan.get("Plans") or [plan])[0] if plan.get("Node Type") == "ModifyTable" else plan
+        if any(n.get("Node Type") in ("Limit", "SetOp", "WindowAgg", "Unique") for n in analyzer.walk(body)):
+            continue
+        est = q.get("est_rows") if q.get("est_rows") is not None else float(body.get("Plan Rows", 0))
+        act = q["rows"] / max(q["calls"], 1)
+        for rel, cols, kind in extstats.wanted(body, est, act):
+            key = (_full(rel), tuple(sorted(cols)), kind)
+            if key not in cache:
+                try:
+                    cache[key] = extstats.check(dsn, key[0], cols, kind)
+                except (RuntimeError, ValueError):      # 비교할 수 없는 타입, 권한 등
+                    cache[key] = None
+            if cache[key]:
+                s = found.setdefault(cache[key]["ddl"], dict(cache[key], message=STAT_LABEL[kind], queries=[]))
+                s["queries"].append({"queryid": q["queryid"], "rank": q["rank"], "estimated_rows": round(est),
+                                     "actual_rows": round(act, 1)})
+    return sorted(found.values(), key=lambda s: (min(x["rank"] for x in s["queries"]), s["ddl"]))
 
 
 def suggest_rare_partial(ex: Explainer, queries: list, chosen: list, tables: dict) -> None:
@@ -394,12 +509,14 @@ CLEANUP_LABEL = {"replaced": "추천 인덱스가 대신함", "duplicate": "다�
 
 
 def plan_cleanup(dsn: str, ex: Explainer, indexes: list, chosen: list, cost_with, base: dict, tables: dict,
-                 writes: dict, write_cost_us: float) -> dict:
+                 writes: dict, write_cost_us: float, others: list | None = None) -> dict:
     """진단한 쿼리가 읽는 테이블의 기존 인덱스 중 지워도 되는 후보.
     hypopg 로 그 인덱스를 숨겼을 때 진단한 쿼리가 5% 이상 나빠지면 뺀다."""
     roots = {(t.get("root") or r): t for r, t in tables.items()}
     found, idxs = {}, []
-    for ix in index_check.fetch_indexes(dsn):
+    ha, every = nodes.collect(dsn, others), index_check.fetch_indexes(dsn)
+    nodes.merge(every, ha)
+    for ix in every:
         rel = f"{sqlguard.quote_ident(ix['schema_name'])}.{sqlguard.quote_ident(ix['table_name'])}"
         if rel in tables or rel in roots:
             idxs.append(dict(ix, rel=rel))
@@ -444,12 +561,12 @@ def plan_cleanup(dsn: str, ex: Explainer, indexes: list, chosen: list, cost_with
                                 writes.get(t.get("root") or ix["rel"], []), t.get("hot_ratio") or 0)
         items.append({"index": name, "table": ix["rel"], "definition": ix["indexdef"], "reasons": f["reasons"],
                       "covered_by": f["by"], "ddl": f"DROP INDEX CONCURRENTLY {name};",
-                      "size_bytes": ix["index_bytes"], "idx_scan": ix["idx_scan"], "write_rows": rows,
+                      "size_bytes": ix["index_bytes"], "idx_scan": ix["idx_scan"],
+                      "idx_scan_by_node": ix["idx_scan_by_node"], "write_rows": rows,
                       "estimated_write_saved_ms": round(rows * write_cost_us / 1000, 1), "workload_checked": checked})
-    ha = index_check.fetch_ha_state(dsn) if items else {}
     return {"items": sorted(items, key=lambda i: (-i["estimated_write_saved_ms"], -i["size_bytes"], i["index"])),
             "stats_since": index_check.fetch_stats_reset(dsn) if items else None,
-            "ha": bool(ha.get("replicas") or ha.get("in_recovery"))}
+            "ha": ha["ha"], "nodes": ha["nodes"], "nodes_missing": ha["missing"]}
 
 
 # ---------------------------------------------------------------------------
@@ -1209,16 +1326,14 @@ def _recommend(ex: Explainer, queries: list, tables: dict) -> tuple:
 
     def evaluate(chosen, c):
         try:
-            roots, oids = ex.run([by_id[i] for i in c["qids"]], [x["ddl"] for x in chosen] + [c["ddl"]])
+            cost, used, _ = measure(ex, [by_id[i] for i in c["qids"]], [x["ddl"] for x in chosen] + [c["ddl"]])
         except (RuntimeError, ValueError) as e:
             failed[c["ddl"]] = _err(e)
             return None
-        plans = {i: r["Plan"] for i, r in zip(c["qids"], roots)}
-        return ({i: verifier.top_cost(p) for i, p in plans.items()}, {i: _uses(p, oids[-1]) for i, p in plans.items()})
+        return cost, used
 
     def cost_with(cs, hide=None):
-        roots, _ = ex.run([by_id[i] for i in base], [x["ddl"] for x in cs], hide)
-        return {i: verifier.top_cost(r["Plan"]) for i, r in zip(base, roots)}
+        return measure(ex, [by_id[i] for i in base], [x["ddl"] for x in cs], hide)[0]
 
     chosen = select_indexes(cands, base, weight, evaluate)
     keep = prune(chosen, base, cost_with)
@@ -1230,9 +1345,13 @@ def _recommend(ex: Explainer, queries: list, tables: dict) -> tuple:
             c["related"] = {c["table"]}.union(*(touch[i] for i in c["qids"])) if c["qids"] else {c["table"]}
         keep = final
         chosen = select_indexes(keep, base, weight, evaluate)     # 줄어든 구성으로 쿼리별 효과 다시 계산
-    if chosen:
-        for i, cost in cost_with([p["cand"] for p in chosen]).items():
-            by_id[i]["cost_after"] = cost
+    if base:
+        cost, _, each = measure(ex, list(by_id.values()), [p["cand"]["ddl"] for p in chosen])
+        for i, q in by_id.items():
+            q["cost_after"] = cost[i]
+            for s in q["skew"]:
+                if s["by_value"]:
+                    s["by_value"]["common_cost_after"], s["by_value"]["rare_cost_after"] = each[i]
     picked = [(p["cand"]["rel"], {analyzer._col_name(x) for x in p["cand"]["cols"]}) for p in chosen]
     for c in cands:
         if c["derived"] or any(p["cand"] is c for p in chosen):
@@ -1250,7 +1369,8 @@ def _recommend(ex: Explainer, queries: list, tables: dict) -> tuple:
 
 
 def run(dsn: str, db: str | None = None, top: int = 20, sort: str = "total", min_calls: int = 10,
-        search_path: str | None = None, write_cost_us: float = WRITE_COST_US) -> dict:
+        search_path: str | None = None, write_cost_us: float = WRITE_COST_US, others: list | None = None) -> dict:
+    """others: 같은 클러스터의 나머지 노드 DSN (미사용 인덱스 판정에만 씀)"""
     info = server_info(dsn)
     target = db or info["db"]
     tdsn = db_dsn(dsn, target) if target != info["db"] else dsn
@@ -1259,15 +1379,17 @@ def run(dsn: str, db: str | None = None, top: int = 20, sort: str = "total", min
     ex = Explainer(tdsn, search_path, hypo)
     ok, skipped = _diagnose(tdsn, ex, data["rows"])
     tables = fetch_tables(tdsn, sorted({r for q in ok for r in q["rels"]} | {c["rel"] for q in ok for c in q["cands"]}))
+    find_skew(tdsn, ok, tables)
+    apply_values(tdsn, ex, ok)
     lift_partitions(ok, tables)
     missing = {c["rel"] for q in ok for c in q["cands"]} - set(tables)
     tables.update(fetch_tables(tdsn, sorted(missing)))
-    find_skew(tdsn, ok, tables)
     add_partial_candidates(ok, tables)
     recs, excluded, cost_with = _recommend(ex, ok, tables)
     chosen = [p["cand"] for p in recs]
     if hypo:
         suggest_rare_partial(ex, ok, chosen, tables)
+    statistics = suggest_statistics(tdsn, ok)
     writes = fetch_writes(dsn, tdsn, target, search_path) if ok else {}
     for p in recs:
         t = tables.get(p["cand"]["rel"]) or {}
@@ -1314,7 +1436,8 @@ def run(dsn: str, db: str | None = None, top: int = 20, sort: str = "total", min
         })
 
     cleanup = plan_cleanup(tdsn, ex, indexes, chosen, cost_with, {q["queryid"]: q["cost"] for q in ok}, tables,
-                           writes, write_cost_us) if ok else {"items": [], "stats_since": None, "ha": False}
+                           writes, write_cost_us, [db_dsn(nodes.node_dsn(dsn, o), target) for o in others or []]) \
+        if ok else {"items": [], "stats_since": None, "ha": False, "nodes": [], "nodes_missing": 0}
 
     def stat(r):
         return {"queryid": r["queryid"], "rank": r["rank"], "query": r["query"], "calls": r["calls"],
@@ -1339,6 +1462,7 @@ def run(dsn: str, db: str | None = None, top: int = 20, sort: str = "total", min
             "hypopg": bool(hypo)},
         "indexes": indexes,
         "cleanup": cleanup,
+        "statistics": statistics,
         "queries": [dict(stat(q), plan_type="generic" if q["param"] else "literal",
                          cost=q["cost"], cost_after=q.get("cost_after", q["cost"] if hypo else None),
                          tables=q["rels"], findings=q["res"]["findings"], index_priorities=helps.get(q["queryid"], []),
@@ -1434,7 +1558,19 @@ def format_report(r: dict) -> str:
             L.append(f"  ⚠ 건너뛴 쿼리 {s['skipped']}개가 이 인덱스를 쓰는지는 확인하지 못함 — 사용 횟수를 함께 볼 것")
         L.append("  ※ 진단한 쿼리의 테이블만 봄. DB 전체는 pgtune.py index-check")
         if r["cleanup"]["ha"]:
-            L.append("  ⚠ HA 구성 — 사용 횟수는 이 노드 기준. 모든 노드에서 확인하기 전에는 지우지 말 것")
+            L.append("  " + nodes.note(dict(r["cleanup"], missing=r["cleanup"]["nodes_missing"],
+                                            complete=not r["cleanup"]["nodes_missing"])))
+            for n in r["cleanup"]["nodes"]:
+                L.append(f"      {n['node']} ({'스탠바이' if n['standby'] else '프라이머리'}), 통계 시작 {n['stats_since'] or '불명'}")
+
+    if r["statistics"]:
+        L += ["", "=== 확장 통계 추천 (CREATE STATISTICS) ==="]
+        for x in r["statistics"]:
+            L.append(f"  - {x['ddl']}  {x['analyze']}")
+            L.append(f"      {x['message']} (표본 확인 {x['correlation_pct']:.0f}%)")
+            for q in x["queries"]:
+                L.append(f"      - #{q['rank']} 추정 {q['estimated_rows']:,}행, 실제 호출당 {q['actual_rows']:,.0f}행")
+        L.append("  ※ 행 수 추정을 바로잡는 것이라 계획이 꼭 바뀌지는 않음. 만든 뒤 ANALYZE 하고 EXPLAIN 으로 확인")
 
     L += ["", "=== 쿼리별 진단 ==="]
     for q in r["queries"]:
@@ -1452,6 +1588,14 @@ def format_report(r: dict) -> str:
                      + (f" 적용 시 cost {q['cost']:,.0f} → {q['cost_after']:,.0f}" if q["cost_after"] is not None else ""))
         for n in q["skew"] + q["notes"]:
             L.append(f"    ※ {n['message']}")
+            v = n.get("by_value")
+            if v:
+                def arrow(a, b):
+                    return f"cost {a:,.0f}" + (f" → {b:,.0f}" if b is not None and abs(a - b) >= 1 else "")
+                L.append(f"      흔한 값이면 {arrow(v['common_cost'], v['common_cost_after'])}, "
+                         f"드문 값이면 {arrow(v['rare_cost'], v['rare_cost_after'])}")
+                L.append(f"      흔한 값 조회 비율을 {v['common_share_pct']:.0f}% 로 보고 점수에 반영 ("
+                         + ("호출당 반환 행 수로 계산" if v["basis"] == "rows" else "알 수 없어 값의 빈도와 같다고 가정") + ")")
             p = n.get("partial_index")
             if p:
                 L.append(f"      드문 값만 담는 인덱스 (점수 미포함): {p['ddl_template']}")
