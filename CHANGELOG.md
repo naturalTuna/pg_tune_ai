@@ -9,6 +9,7 @@
   - 기존 인덱스와 겹치는 추천은 제외, 대체될 수 있는 기존 인덱스는 따로 표시
   - JSON 출력 형식 문서화: `docs/workload_json.md` (`schema_version` 1)
 - `tune` / `analyze`: 이미 인덱스를 타는 쿼리의 `sort_for_limit` 후보에 = 조건 컬럼이 빠지던 문제 수정 (`(created_at)` → `(cust_id, created_at)`)
+- DSN 에 `options=` 가 있으면 모든 명령에서 `statement_timeout` / `lock_timeout` 기본값이 적용되지 않던 문제 수정
 - 부르는 곳이 없는 코드 삭제: `ai` 명령용 SQL / 설정 검사(`readonly_query`, `guc_setting`), `get_plan_from_db`, `hypopg_available` (명령 동작은 그대로)
 
 ## [0.3.1] - 2026-12-31

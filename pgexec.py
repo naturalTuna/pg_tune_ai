@@ -16,7 +16,9 @@ pgexec.py  —  psql 실행 공통부
 
 from __future__ import annotations
 import os
+import re
 import subprocess
+from urllib.parse import unquote
 
 import sqlguard
 
@@ -45,6 +47,20 @@ def _env(dsn: str) -> tuple:
     return clean, env
 
 
+_DSN_OPTIONS = re.compile(r"(?:^|[\s?&])options\s*=", re.I)
+
+
+def _timeout_sets(clean: str) -> str:
+    """DSN 에 options= 가 있으면 libpq 가 PGOPTIONS 를 무시해 timeout 이 빠진다 → 스크립트 앞에서 SET.
+    DSN 에 직접 적은 timeout 은 사용자가 정한 값이므로 그대로 둔다."""
+    if not clean or not _DSN_OPTIONS.search(clean):
+        return ""
+    given = unquote(clean)
+    return "".join("SET {} = '{}';\n".format(k, v.replace("'", "''"))
+                   for k, v in (("statement_timeout", STATEMENT_TIMEOUT), ("lock_timeout", LOCK_TIMEOUT))
+                   if v and f"{k}=" not in given)
+
+
 def run_psql(dsn: str, script: str, variables: dict | None = None) -> str:
     """psql 로 스크립트 실행. 실패하면 RuntimeError(psql stderr)."""
     clean, env = _env(dsn)
@@ -53,7 +69,7 @@ def run_psql(dsn: str, script: str, variables: dict | None = None) -> str:
         args += ["-v", f"{k}={v}"]
     if clean:
         args += ["-d", clean]
-    proc = subprocess.run(args, input=script, capture_output=True, text=True, env=env)
+    proc = subprocess.run(args, input=_timeout_sets(clean) + script, capture_output=True, text=True, env=env)
     if proc.returncode != 0:
         raise RuntimeError(f"psql 실패:\n{proc.stderr.strip()}")
     return proc.stdout
