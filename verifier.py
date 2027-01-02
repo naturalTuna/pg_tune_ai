@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgtune
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgplanwise
 """
 verifier.py  —  인덱스 후보를 hypopg로 가상 검증 (③ 단계)
 
@@ -16,7 +16,7 @@ verifier.py  —  인덱스 후보를 hypopg로 가상 검증 (③ 단계)
 
   ⚠ 가상 인덱스는 EXPLAIN(ANALYZE 없이)으로만 검증 가능 — cost(추정) 비교.
 
-사용: pgtune.py verify / tune
+사용: pgplanwise.py verify / tune
 """
 
 import json

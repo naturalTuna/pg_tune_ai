@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgtune
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgplanwise
 """workload 단위 테스트 (DB 불필요): 쿼리 텍스트 처리 / 기존 인덱스 비교 / 묶기."""
 import os
 import sys

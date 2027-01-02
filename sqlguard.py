@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgtune
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgplanwise
 """
 sqlguard.py  —  psql 스크립트에 들어가는 SQL 문자열 검사 (표준 라이브러리만)
 
-pgtune 은 사용자 SQL 을 psql 스크립트에 끼워 EXPLAIN 한다.
+pgplanwise 는 사용자 SQL 을 psql 스크립트에 끼워 EXPLAIN 한다.
 psql 은 ';' 뒤의 문장도 전부 실행하므로, 끼워 넣기 전에 반드시 여기서 검사한다.
 
   split_statements(sql)   주석 / 문자열 / 따옴표 식별자 / $tag$ 를 고려해 문장 분리

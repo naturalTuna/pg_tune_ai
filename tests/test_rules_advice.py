@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgtune
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgplanwise
 """규칙 파일 / PG19 pg_plan_advice. PG19 미만에서는 advice 를 쓰지 않는 것을 확인한다."""
 import json
 import os
@@ -20,7 +20,7 @@ import sqlguard  # noqa: E402
 import upgrade  # noqa: E402
 import workload  # noqa: E402
 
-DSN, DB = os.environ.get("PGTUNE_TEST_DSN"), "pgtune_adv"
+DSN, DB = os.environ.get("PGPLANWISE_TEST_DSN"), "pgplanwise_adv"
 
 
 def write(d):
@@ -92,10 +92,10 @@ class RulesTest(unittest.TestCase):
 
     def test_cli(self):
         def run(*a, **env):
-            return subprocess.run([sys.executable, os.path.join(ROOT, "pgtune.py")] + list(a), stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", env=dict(os.environ, **env))
+            return subprocess.run([sys.executable, os.path.join(ROOT, "pgplanwise.py")] + list(a), stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", env=dict(os.environ, **env))
         good, bad = write({"format": 1, "version": "A", "thresholds": {"health.cache_hit": 0.5}}), write({"format": 2})
         self.assertIn("* health.cache_hit = 0.5 (기본 0.9)", run("rules", "--check", good).stdout)
-        self.assertIn("version A", run("rules", PGTUNE_RULES=good).stdout)
+        self.assertIn("version A", run("rules", PGPLANWISE_RULES=good).stdout)
         self.assertEqual((run("rules", "--check", bad).returncode, run("--rules", bad, "rules").returncode), (1, 1))
         self.assertEqual(json.loads(run("--rules", good, "rules", "--dump").stdout)["thresholds"]["health.cache_hit"], 0.5)
 
@@ -137,7 +137,7 @@ ALTER TABLE c SET (autovacuum_enabled = off); ALTER TABLE o SET (autovacuum_enab
 Q = "SELECT c.nm, sum(o.amt) FROM c JOIN o ON o.cid = c.id WHERE c.grp = 5 GROUP BY 1"
 
 
-@unittest.skipUnless(DSN, "PGTUNE_TEST_DSN 미설정")
+@unittest.skipUnless(DSN, "PGPLANWISE_TEST_DSN 미설정")
 class AdviceIntegrationTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -154,7 +154,7 @@ class AdviceIntegrationTest(unittest.TestCase):
         pgexec.run_psql(DSN, f"DROP DATABASE IF EXISTS {DB};")
 
     def cli(self, *a):
-        return subprocess.run([sys.executable, os.path.join(ROOT, "pgtune.py")] + list(a), stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8")
+        return subprocess.run([sys.executable, os.path.join(ROOT, "pgplanwise.py")] + list(a), stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8")
 
     def test_hint_advice(self):
         r = self.cli("hint", "--dsn", self.dsn, "--sql", Q, "--advice", "SEQ_SCAN(c)", "--format", "json")

@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgtune
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgplanwise
 """현장용 명령: plan-log / effect / report."""
 import csv
 import gzip
@@ -22,8 +22,8 @@ import planlog  # noqa: E402
 import sqlguard  # noqa: E402
 import workload  # noqa: E402
 
-DSN = os.environ.get("PGTUNE_TEST_DSN")
-DB = "pgtune_fd"
+DSN = os.environ.get("PGPLANWISE_TEST_DSN")
+DB = "pgplanwise_fd"
 
 
 def plan(sql, cond="(cust = 777)", rows=5, **kw):
@@ -158,7 +158,7 @@ ALTER TABLE ord SET (autovacuum_enabled = off);
 """
 
 
-@unittest.skipUnless(DSN, "PGTUNE_TEST_DSN 미설정")
+@unittest.skipUnless(DSN, "PGPLANWISE_TEST_DSN 미설정")
 class FieldIntegrationTest(unittest.TestCase):
     """workload → 추천 적용 → effect → report 를 실제로 이어서."""
     @classmethod
@@ -174,7 +174,7 @@ class FieldIntegrationTest(unittest.TestCase):
         pgexec.run_psql(DSN, f"DROP DATABASE IF EXISTS {DB};")
 
     def cli(self, *args, rc=0):
-        out = subprocess.run([sys.executable, os.path.join(ROOT, "pgtune.py")] + list(args), stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8")
+        out = subprocess.run([sys.executable, os.path.join(ROOT, "pgplanwise.py")] + list(args), stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8")
         self.assertEqual(out.returncode, rc, out.stderr)
         return out.stdout
 

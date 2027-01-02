@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgtune
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgplanwise
 """analyzer 조건식 파싱 / 규칙 단위 테스트 (DB 불필요)."""
 import os
 import sys
@@ -58,11 +58,11 @@ class CandidateExtraTest(unittest.TestCase):
                          "CREATE INDEX ON orders ((date(created_at)))")
 
     def test_recommended_indexes_dedupe_prefix(self):
-        import pgtune
+        import pgplanwise
         from verifier import VerifyResult
         def v(ddl, pct):
             return VerifyResult(ddl, 100.0, 100.0 * (1 - pct / 100), True, "Seq Scan", "Index Scan", pct)
-        rec = pgtune.recommended_indexes([v('CREATE INDEX ON orders ("Region")', 99.0),
+        rec = pgplanwise.recommended_indexes([v('CREATE INDEX ON orders ("Region")', 99.0),
                                           v('CREATE INDEX ON orders ("Region", amt)', 99.4),
                                           v("CREATE INDEX ON customers (grade)", 80.0)])
         self.assertEqual([r.index_ddl for r in rec],

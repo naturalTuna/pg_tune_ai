@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgtune
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgplanwise
 """
 workload.py  —  느린 쿼리 Top N 일괄 진단  [naturalTuna]
 
@@ -94,7 +94,7 @@ def server_info(dsn: str) -> dict:
     return json.loads(out)
 
 
-# 모니터링 도구 / pgtune 자신의 카탈로그 조회는 Top N 자리를 차지하지 않게 뺀다
+# 모니터링 도구 / pgplanwise 자신의 카탈로그 조회는 Top N 자리를 차지하지 않게 뺀다
 _SYSTEM = re.compile(r"\b(pg_catalog|information_schema|hypopg\w*|pg_stat\w*|pg_class|pg_index|pg_indexes|pg_database|"
                      r"pg_settings|pg_namespace|pg_attribute|pg_extension|pg_locks|pg_proc|pg_roles|pg_type)\b", re.I)
 _SESSION_FN = re.compile(r"\b(set_config|current_setting|current_database|current_schema|version|pg_backend_pid|"
@@ -127,7 +127,7 @@ def fetch_top(dsn: str, db: str, top: int, sort: str, min_calls: int) -> dict:
     sql = f"""
 WITH s AS (
   SELECT s.queryid, s.query, s.calls, s.total_exec_time, s.rows, s.shared_blks_hit, s.shared_blks_read, s.temp_blks_written
-  FROM {view} s JOIN pg_database d ON d.oid = s.dbid WHERE d.datname = :'pgtune_db'
+  FROM {view} s JOIN pg_database d ON d.oid = s.dbid WHERE d.datname = :'pgplanwise_db'
 ), g AS (
   SELECT queryid::text AS queryid, min(query) AS query, sum(calls)::bigint AS calls,
          sum(total_exec_time)::float8 AS total_ms, sum(rows)::bigint AS rows,
@@ -139,11 +139,11 @@ SELECT json_build_object(
   'hidden', (SELECT count(*) FROM s WHERE queryid IS NULL),
   'db_total_ms', (SELECT coalesce(sum(total_ms), 0) FROM g),
   'rows', (SELECT coalesce(json_agg(t), '[]') FROM (
-     SELECT * FROM g WHERE calls >= :pgtune_min AND query !~* :'pgtune_util' ORDER BY {SORTS[sort]} DESC, queryid LIMIT :pgtune_lim) t));
+     SELECT * FROM g WHERE calls >= :pgplanwise_min AND query !~* :'pgplanwise_util' ORDER BY {SORTS[sort]} DESC, queryid LIMIT :pgplanwise_lim) t));
 """
     try:
-        data = json.loads(pgexec.run_psql(dsn, sql, {"pgtune_db": db, "pgtune_min": int(min_calls), "pgtune_util": _UTILITY,
-                                                     "pgtune_lim": max(top * 10, 500)}))
+        data = json.loads(pgexec.run_psql(dsn, sql, {"pgplanwise_db": db, "pgplanwise_min": int(min_calls), "pgplanwise_util": _UTILITY,
+                                                     "pgplanwise_lim": max(top * 10, 500)}))
     except RuntimeError as e:
         if "total_exec_time" in str(e):
             raise RuntimeError(lang.t("pg_stat_statements 버전이 오래됨 — ALTER EXTENSION pg_stat_statements UPDATE; 후 다시 실행", "pg_stat_statements is outdated - run ALTER EXTENSION pg_stat_statements UPDATE; and try again"))
@@ -218,7 +218,7 @@ SELECT coalesce(json_agg(t), '[]') FROM (
                WHERE c.relname = r.rel AND c.relkind IN ('r', 'p')
                  AND (n.nspname = r.schema OR (r.schema IS NULL AND n.nspname = ANY (current_schemas(false))))
                ORDER BY array_position(current_schemas(false), n.nspname) LIMIT 1) AS root
-  FROM json_to_recordset(:'pgtune_w'::json) r(i int, schema name, rel name)) t WHERE root IS NOT NULL;
+  FROM json_to_recordset(:'pgplanwise_w'::json) r(i int, schema name, rel name)) t WHERE root IS NOT NULL;
 """
 
 
@@ -232,8 +232,8 @@ def fetch_writes(dsn: str, tdsn: str, db: str, search_path: "str | None") -> dic
 SELECT coalesce(json_agg(t), '[]') FROM (
   SELECT min(query) AS query, sum(rows)::bigint AS rows
   FROM {sqlguard.quote_ident(sch)}.pg_stat_statements s JOIN pg_database d ON d.oid = s.dbid
-  WHERE d.datname = :'pgtune_db' AND queryid IS NOT NULL AND query ~* '\\m(insert|update|merge|copy)\\M'
-  GROUP BY queryid HAVING sum(rows) > 0) t;""", {"pgtune_db": db}))
+  WHERE d.datname = :'pgplanwise_db' AND queryid IS NOT NULL AND query ~* '\\m(insert|update|merge|copy)\\M'
+  GROUP BY queryid HAVING sum(rows) > 0) t;""", {"pgplanwise_db": db}))
     found = []
     for r in rows:
         w = parse_write(r["query"])
@@ -245,11 +245,11 @@ SELECT coalesce(json_agg(t), '[]') FROM (
     names = {}
     for w in found:
         names.setdefault((w["schema"], w["rel"]), len(names))
-    variables = {"pgtune_w": json.dumps([{"i": i, "schema": s, "rel": r} for (s, r), i in names.items()])}
+    variables = {"pgplanwise_w": json.dumps([{"i": i, "schema": s, "rel": r} for (s, r), i in names.items()])}
     pre = ""
     if search_path:
-        variables["pgtune_sp"] = search_path
-        pre = "SELECT set_config('search_path', :'pgtune_sp', false) \\g /dev/null\n"
+        variables["pgplanwise_sp"] = search_path
+        pre = "SELECT set_config('search_path', :'pgplanwise_sp', false) \\g /dev/null\n"
     roots = {x["i"]: x["root"] for x in json.loads(pgexec.run_psql(tdsn, pre + WRITE_Q, variables))}
     out = {}
     for w in found:
@@ -285,7 +285,7 @@ SELECT coalesce(json_agg(json_build_object('rel', r.rel, 'col', r.col, 'nd',
          'other_val', (s.histogram_bounds::text::text[])[(cardinality(s.histogram_bounds::text::text[]) + 1) / 2],
          'rare_val', (s.most_common_vals::text::text[])[(SELECT i FROM unnest(s.most_common_freqs) WITH ORDINALITY u(f, i)
                                                          ORDER BY f, i LIMIT 1)])), '[]')
-FROM json_to_recordset(:'pgtune_c'::json) r(rel text, col name)
+FROM json_to_recordset(:'pgplanwise_c'::json) r(rel text, col name)
 JOIN pg_class c ON c.oid = to_regclass(r.rel) JOIN pg_namespace n ON n.oid = c.relnamespace
 JOIN pg_stats s ON s.schemaname = n.nspname AND s.tablename = c.relname AND s.attname = r.col
                AND s.inherited = (c.relkind = 'p');
@@ -344,7 +344,7 @@ def find_skew(dsn: str, queries: list, tables: dict) -> None:
     pairs = sorted({(r, c) for v in eqs.values() for r, c, _, _ in v})
     stats = {}
     if pairs:
-        for s in json.loads(pgexec.run_psql(dsn, STATS_Q, {"pgtune_c": json.dumps(
+        for s in json.loads(pgexec.run_psql(dsn, STATS_Q, {"pgplanwise_c": json.dumps(
                 [{"rel": r, "col": c} for r, c in pairs])})):
             left = (s["nd"] or 0) - len(s["freqs"] or [])
             stats[(s["rel"], s["col"])] = (skew_of(s["nd"], s["nulls"], s["freqs"]), s["rare_val"], s["common_val"],
@@ -667,7 +667,7 @@ def query_notes(sql: str, rewritten: bool) -> list:
 # ---------------------------------------------------------------------------
 # EXPLAIN 일괄 실행
 # ---------------------------------------------------------------------------
-_PREPARED = "pgtune_q"      # 이름을 바꿔 가며 쓰면 실행할 때마다 pg_stat_statements 에 새 항목이 생김
+_PREPARED = "pgplanwise_q"      # 이름을 바꿔 가며 쓰면 실행할 때마다 pg_stat_statements 에 새 항목이 생김
 
 
 class Explainer:
@@ -697,23 +697,23 @@ class Explainer:
         queries = [self._how(q) for q in queries]
         mark = "__PGT_" + uuid.uuid4().hex
         variables, body = {}, []
-        # pgtune 의 EXPLAIN 이 pg_stat_statements 에 쌓여 실제 쿼리를 밀어내지 않게 (superuser 만 바꿀 수 있는 설정)
+        # pgplanwise 의 EXPLAIN 이 pg_stat_statements 에 쌓여 실제 쿼리를 밀어내지 않게 (superuser 만 바꿀 수 있는 설정)
         body.append("SELECT set_config('pg_stat_statements.track', 'none', true) FROM pg_roles "
                     "WHERE rolname = current_user AND rolsuper;")
         # DSN 에 options= 가 있으면 PGOPTIONS 의 timeout 이 무시되므로 세션에서 다시 지정
         for i, (name, val) in enumerate((("statement_timeout", pgexec.STATEMENT_TIMEOUT),
                                          ("lock_timeout", pgexec.LOCK_TIMEOUT), ("search_path", self.search_path))):
             if val:
-                variables[f"pgtune_s{i}"] = val
-                body.append(f"SELECT set_config('{name}', :'pgtune_s{i}', true);")
+                variables[f"pgplanwise_s{i}"] = val
+                body.append(f"SELECT set_config('{name}', :'pgplanwise_s{i}', true);")
         if ddls or hide:
             body.append(f"SELECT {self.hypopg}.hypopg_reset();")
         for i, h in enumerate(hide or []):
-            variables[f"pgtune_h{i}"] = h
-            body.append(f"SELECT {self.hypopg}.hypopg_hide_index(:'pgtune_h{i}'::regclass);")
+            variables[f"pgplanwise_h{i}"] = h
+            body.append(f"SELECT {self.hypopg}.hypopg_hide_index(:'pgplanwise_h{i}'::regclass);")
         for i, d in enumerate(ddls or []):
-            variables[f"pgtune_d{i}"] = sqlguard.index_ddl(d)
-            body += [f"SELECT '{mark}';", f"SELECT indexrelid FROM {self.hypopg}.hypopg_create_index(:'pgtune_d{i}');"]
+            variables[f"pgplanwise_d{i}"] = sqlguard.index_ddl(d)
+            body += [f"SELECT '{mark}';", f"SELECT indexrelid FROM {self.hypopg}.hypopg_create_index(:'pgplanwise_d{i}');"]
         body += self.prelude
         for q in queries:
             if q.get("prepare"):      # $n 개수. 값은 NULL 로 넘기지만 일반 계획이라 쓰이지 않음 (PG12+)
@@ -749,8 +749,8 @@ class Explainer:
             try:
                 txt = pgexec.run_psql(self.dsn, pgexec.wrap_tx(
                     f"SELECT '{mark}' || {self.hypopg}.hypopg_relation_size(indexrelid) "
-                    f"FROM {self.hypopg}.hypopg_create_index(:'pgtune_d');\nSELECT {self.hypopg}.hypopg_reset();",
-                    readonly=True), {"pgtune_d": sqlguard.index_ddl(d)})
+                    f"FROM {self.hypopg}.hypopg_create_index(:'pgplanwise_d');\nSELECT {self.hypopg}.hypopg_reset();",
+                    readonly=True), {"pgplanwise_d": sqlguard.index_ddl(d)})
                 out.append(int(txt.split(mark)[1].split()[0]))
             except (RuntimeError, ValueError, IndexError):
                 out.append(None)
@@ -862,7 +862,7 @@ SELECT coalesce(json_object_agg(r, t), '{}') FROM (
         ORDER BY ic.relname), '[]')
       FROM pg_index i JOIN pg_class ic ON ic.oid = i.indexrelid JOIN pg_namespace n ON n.oid = ic.relnamespace
       JOIN pg_am am ON am.oid = ic.relam WHERE i.indrelid = c.oid)) AS t
-  FROM json_array_elements_text(:'pgtune_rels'::json) r JOIN pg_class c ON c.oid = to_regclass(r)) x;
+  FROM json_array_elements_text(:'pgplanwise_rels'::json) r JOIN pg_class c ON c.oid = to_regclass(r)) x;
 """
 
 
@@ -870,7 +870,7 @@ def fetch_tables(dsn: str, rels: list) -> dict:
     """{테이블: {root, partitioned, indexes}} — root 는 최상위 파티션 부모(없으면 자신)."""
     if not rels:
         return {}
-    return json.loads(pgexec.run_psql(dsn, TABLE_Q, {"pgtune_rels": json.dumps(sorted(rels))}))
+    return json.loads(pgexec.run_psql(dsn, TABLE_Q, {"pgplanwise_rels": json.dumps(sorted(rels))}))
 
 
 def _index_keys(ix: dict) -> list:
@@ -1572,7 +1572,7 @@ def format_report(r: dict) -> str:
         if x["ddl_concurrently"] is None:
             L.append("      파티션 부모 테이블 — CONCURRENTLY 불가. 운영 중이면 파티션별로 먼저 만들고 ATTACH")
     if any(x["ddl_concurrently"] for x in r["indexes"]):
-        L.append("  ※ 운영 중에는 CREATE INDEX CONCURRENTLY 사용. pgtune 은 추천만 하고 실행하지 않음")
+        L.append("  ※ 운영 중에는 CREATE INDEX CONCURRENTLY 사용. pgplanwise 는 추천만 하고 실행하지 않음")
 
     if r["cleanup"]["items"]:
         L += ["", f"=== 기존 인덱스 정리 후보 (사용 통계 시작 {r['cleanup']['stats_since'] or '불명'}) ==="]
@@ -1588,7 +1588,7 @@ def format_report(r: dict) -> str:
         L.append("  ※ 추천 인덱스를 먼저 만들고 확인한 뒤 지울 것. 진단한 쿼리 기준이라 월말 배치 등 목록에 없는 쿼리는 따로 확인")
         if s["skipped"]:
             L.append(f"  ⚠ 건너뛴 쿼리 {s['skipped']}개가 이 인덱스를 쓰는지는 확인하지 못함 — 사용 횟수를 함께 볼 것")
-        L.append("  ※ 진단한 쿼리의 테이블만 봄. DB 전체는 pgtune.py index-check")
+        L.append("  ※ 진단한 쿼리의 테이블만 봄. DB 전체는 pgplanwise.py index-check")
         if r["cleanup"]["ha"]:
             L.append("  " + nodes.note(dict(r["cleanup"], missing=r["cleanup"]["nodes_missing"],
                                             complete=not r["cleanup"]["nodes_missing"])))

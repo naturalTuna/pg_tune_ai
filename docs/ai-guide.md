@@ -1,4 +1,4 @@
-# pgtune AI 안내서
+# pgplanwise AI 안내서
 
 > **사람에게**: 이 파일 하나를 ChatGPT, Claude, Gemini 등에 첨부하고 질문하세요. 인터넷이 안 되는 사내 LLM 에도 쓸 수 있도록 이 파일만으로 답할 수 있게 적었습니다.
 > 더 자세한 답이 필요하면 `docs/guide.md` 도 같이 첨부하세요. 결과를 붙여 넣을 때는 **비밀번호, 고객사 이름, 조건에 든 실제 값을 지우고** 넣으세요.
@@ -9,10 +9,10 @@
 
 ## 1. 답하는 규칙
 
-1. 이 문서에 없는 명령, 옵션, 동작을 만들어 내지 않는다. 없으면 "이 문서에는 없다" 고 말하고 `python3 pgtune.py <명령> --help` 로 확인하게 한다.
-2. 이 도구는 웹에서 유명한 PGTune (서버 사양으로 `postgresql.conf` 값을 계산하는 도구) 이 **아니다**. 그 도구의 지식을 섞지 않는다.
+1. 이 문서에 없는 명령, 옵션, 동작을 만들어 내지 않는다. 없으면 "이 문서에는 없다" 고 말하고 `python3 pgplanwise.py <명령> --help` 로 확인하게 한다.
+2. 이 도구의 옛 이름은 pgtune 이다 (1.6.0 까지). 웹에서 유명한 PGTune (서버 사양으로 `postgresql.conf` 값을 계산하는 도구) 과는 **다른 도구**다. 그 도구의 지식을 섞지 않는다.
 3. 운영 서버 질문에는 조회만 하는 명령을 먼저 제시하고, 바꾸는 명령은 영향(잠금, 재시작, 디스크)과 되돌리는 방법을 함께 적는다.
-4. pgtune 은 추천만 하고 아무것도 적용하지 않는다. "pgtune 이 인덱스를 만들었다" 고 쓰지 않는다.
+4. pgplanwise 는 추천만 하고 아무것도 적용하지 않는다. "pgplanwise 가 인덱스를 만들었다" 고 쓰지 않는다.
 5. cost 감소율을 실제 시간 단축으로 말하지 않는다. cost 는 플래너의 추정치다. 실제 시간은 `tune --analyze` 또는 `effect` 로 확인한다.
 6. "미검증" 추천은 미검증이라고 밝힌다.
 7. 운영 중 인덱스 생성 / 삭제는 `CONCURRENTLY` 로 안내한다. 트랜잭션 안(`psql -1`)에서는 실행할 수 없다.
@@ -23,18 +23,18 @@
 
 | 항목 | 값 |
 |---|---|
-| 이 문서의 버전 | pgtune 1.6.0 |
+| 이 문서의 버전 | pgplanwise 1.7.0 |
 | 무엇 | PostgreSQL 쿼리 / 인덱스 / DB 상태를 규칙으로 진단하고 실제 플래너로 검증하는 명령줄 도구 |
 | AI 사용 | 없음. 규칙 기반 |
 | 실행 환경 | Linux, Python 3.6 이상, `psql`. pip 패키지 불필요. Rocky / RHEL 8, 9 의 기본 python3 로 됨 (1.5.0 이하는 3.7 이상 필요) |
 | 대상 DB | PostgreSQL 13 ~ 19 |
-| 실행 방법 | `python3 pgtune.py <명령> [옵션]` (`pip3 install .` 했으면 `pgtune <명령>`) |
+| 실행 방법 | `python3 pgplanwise.py <명령> [옵션]` (`pip3 install .` 했으면 `pgplanwise <명령>`) |
 | 대상 DB 변경 | 하지 않음. `--analyze` 를 줄 때만 쿼리를 실행하고 ROLLBACK |
 | 시간제한 | statement_timeout 5분, lock_timeout 5초 (`--statement-timeout`, `--lock-timeout` 을 **명령 앞에**) |
 | 종료 코드 | 0 성공(추천이 없어도), 1 실패, 2 옵션 오류 |
-| 화면 언어 | 로케일이 UTF-8 이면 한국어, 아니면 영어. `--lang ko\|en`, `PGTUNE_LANG`. 리포트 본문은 한국어만 |
-| 로그 | 실행 위치의 `pgtune_log/`. `--no-log` 로 끔 |
-| 라이선스 | MIT, https://github.com/naturalTuna/pgtune |
+| 화면 언어 | 로케일이 UTF-8 이면 한국어, 아니면 영어. `--lang ko\|en`, `PGPLANWISE_LANG`. 리포트 본문은 한국어만 |
+| 로그 | 실행 위치의 `pgplanwise_log/`. `--no-log` 로 끔 |
+| 라이선스 | MIT, https://github.com/naturalTuna/pgplanwise |
 
 필요한 extension: `workload` / `snapshot` / `effect` / `capture` / `rewrite`(--sql 없이)는 `pg_stat_statements` 필수. 인덱스 검증은 `hypopg`. 실행계획 실험은 PG18 이하 `pg_hint_plan`, PG19 이상 `pg_plan_advice` (superuser 필요). `index-check --exact-bloat` 는 `pgstattuple`.
 
@@ -56,8 +56,8 @@
 | 보고서 | 각 명령의 JSON → `report` |
 | 판단 기준을 바꾸고 싶다 | `rules --dump` → 수정 → `--rules 파일` (명령 앞에) |
 | 서버 설정값 계산 | `health --ram 64GB` 가 메모리 / 체크포인트 설정을 점검. 전체 설정 파일을 만들어 주지는 않음 |
-| 실시간 모니터링, 알림 | pgtune 범위가 아님 → pgmon |
-| Oracle 에서 이관 | pgtune 범위가 아님 → pgmig |
+| 실시간 모니터링, 알림 | pgplanwise 범위가 아님 → pgmon |
+| Oracle 에서 이관 | pgplanwise 범위가 아님 → pgmover |
 
 ## 4. 명령과 옵션 전체
 
@@ -66,7 +66,7 @@
 <!-- commands:start -->
 | 명령 | 하는 일 | 옵션 |
 |---|---|---|
-| (명령 앞에) | 전역 옵션 | `--version` show program's version number and exit<br>`--statement-timeout` 모든 쿼리 statement_timeout (기본 5min, 예: 30s)<br>`--lock-timeout` lock_timeout (기본 5s)<br>`--rules` 규칙 파일 (기준값 변경, 규칙 끄기 / 추가). 환경변수 PGTUNE_RULES 로도 지정<br>`--lang` (ko, en) 오류 / 안내 / 도움말 언어 (기본: 로케일이 UTF-8 이면 ko, 아니면 en). PGTUNE_LANG 로도 지정 |
+| (명령 앞에) | 전역 옵션 | `--version` show program's version number and exit<br>`--statement-timeout` 모든 쿼리 statement_timeout (기본 5min, 예: 30s)<br>`--lock-timeout` lock_timeout (기본 5s)<br>`--rules` 규칙 파일 (기준값 변경, 규칙 끄기 / 추가). 환경변수 PGPLANWISE_RULES 로도 지정<br>`--lang` (ko, en) 오류 / 안내 / 도움말 언어 (기본: 로케일이 UTF-8 이면 ko, 아니면 en). PGPLANWISE_LANG 로도 지정 |
 | `tune` | 전체 튜닝 (진단 + 통계 + hypopg + pg_hint_plan + 설정 실험) | **`--dsn`**<br>**`--sql`**<br>`--format` (text, json)<br>`--analyze` 실제 실행해서 실측 비교 (DML 은 ROLLBACK)<br>`--no-analyze` 추정 플랜만 (기본)<br>`--no-hint` pg_hint_plan 실험 생략<br>`--no-hypo` hypopg 인덱스 검증 생략<br>`--no-stats` 테이블 통계 점검 생략<br>`--no-log` |
 | `workload` | 느린 쿼리 Top N 일괄 진단 (pg_stat_statements) | **`--dsn`**<br>`--format` (text, json)<br>`--top` 진단할 쿼리 수 (기본 20)<br>`--sort` (total, mean, calls) 정렬 기준: total 총 실행시간(기본) / mean 평균 실행시간 / calls 호출 수<br>`--min-calls` 이 횟수 이상 호출된 쿼리만 (기본 10)<br>`--db` 진단할 DB (기본: 접속한 DB). pg_stat_statements 는 접속한 DB 에서 읽음<br>`--search-path` 스키마를 생략한 쿼리를 해석할 search_path (예: app,public)<br>`--write-cost-us` 인덱스 1개가 쓰기 1행에 더하는 시간 가정, 마이크로초 (기본 10, 0 이면 쓰기 부담 무시)<br>`--node` HA 의 다른 노드 (여러 번 지정). 미사용 인덱스를 모든 노드의 사용 횟수로 판단. --dsn 과 다른 부분만 적어도 됨. 예: --node "host=10.0.0.2" --node "host=10.0.0.3"<br>`--no-log` |
 | `snapshot` | 상위 쿼리의 실행계획을 파일로 저장 (업그레이드 비교용) | **`--dsn`**<br>**`--out`** 저장할 파일 (권한 600)<br>`--force` 이미 있는 파일을 덮어씀<br>`--queries` pg_stat_statements 대신 이 스냅샷 파일의 쿼리로 계획을 뜸<br>`--top` 쿼리 수 (기본 100)<br>`--sort` (total, mean, calls)<br>`--min-calls`<br>`--db` 대상 DB (기본: 접속한 DB)<br>`--search-path` 스키마를 생략한 쿼리를 해석할 search_path |
@@ -92,28 +92,28 @@
 ## 5. 그대로 쓰는 절차
 
 ```bash
-D="host=10.0.0.1 port=5432 dbname=app user=pgtune"
+D="host=10.0.0.1 port=5432 dbname=app user=pgplanwise"
 
 # 점검
-python3 pgtune.py health --dsn "$D" --ram 64GB
-python3 pgtune.py workload --dsn "$D" --top 20
+python3 pgplanwise.py health --dsn "$D" --ram 64GB
+python3 pgplanwise.py workload --dsn "$D" --top 20
 
 # 적용과 확인
-python3 pgtune.py workload --dsn "$D" --format json --no-log > before.json
-python3 pgtune.py script --in before.json --out apply.sql --index 1 --index 2
+python3 pgplanwise.py workload --dsn "$D" --format json --no-log > before.json
+python3 pgplanwise.py script --in before.json --out apply.sql --index 1 --index 2
 psql "$D" -f apply.sql                    # 사람이 검토한 뒤, 권한 있는 계정으로
-python3 pgtune.py effect --before before.json --dsn "$D"
+python3 pgplanwise.py effect --before before.json --dsn "$D"
 psql "$D" -f apply_rollback.sql           # 되돌릴 때
 
 # 업그레이드 비교
-python3 pgtune.py snapshot --dsn "host=old dbname=app user=postgres" --out before.json
-python3 pgtune.py compare --before before.json --dsn "host=new dbname=app user=postgres"
+python3 pgplanwise.py snapshot --dsn "host=old dbname=app user=postgres" --out before.json
+python3 pgplanwise.py compare --before before.json --dsn "host=new dbname=app user=postgres"
 
 # 제출용
-python3 pgtune.py report --in before.json --title "운영 DB 점검" --author "이름" --out report.html
+python3 pgplanwise.py report --in before.json --title "운영 DB 점검" --author "이름" --out report.html
 ```
 
-점검 전용 계정: `CREATE ROLE pgtune LOGIN PASSWORD '...'; GRANT pg_read_all_data, pg_read_all_stats TO pgtune;` (PG14 이상)
+점검 전용 계정: `CREATE ROLE pgplanwise LOGIN PASSWORD '...'; GRANT pg_read_all_data, pg_read_all_stats TO pgplanwise;` (PG14 이상)
 
 ## 6. 결과 해석
 

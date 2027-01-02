@@ -1,22 +1,22 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgtune
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgplanwise
 """
-tunelog.py  —  pgtune 실행 로그 기록 헬퍼
+tunelog.py  —  pgplanwise 실행 로그 기록 헬퍼
 
-모든 로그는 (실행 위치 기준) ./pgtune_log/ 디렉토리 아래에
+모든 로그는 (실행 위치 기준) ./pgplanwise_log/ 디렉토리 아래에
     {analyze|verify|tune}_{쿼리id}_{날짜}.log
 형식으로 누적 저장된다.
 
-  - analyze : pgtune analyze (진단)
-  - verify  : pgtune verify  (검증)
-  - tune    : pgtune tune    (튜닝, analyze + verify 통합)
+  - analyze : pgplanwise analyze (진단)
+  - verify  : pgplanwise verify  (검증)
+  - tune    : pgplanwise tune    (튜닝, analyze + verify 통합)
 
 쿼리id : SQL(또는 plan-file 경로)을 공백 정규화 후 md5 앞 8자리.
          같은 쿼리는 항상 같은 id → 같은 날 여러 번 실행하면 한 파일에 append.
 
-기본적으로 항상 로그를 남기며, pgtune 의 --no-log 옵션으로 끌 수 있다.
+기본적으로 항상 로그를 남기며, pgplanwise 의 --no-log 옵션으로 끌 수 있다.
 """
 
 import hashlib
@@ -27,7 +27,7 @@ import lang
 import sqlguard
 from datetime import datetime
 
-LOG_DIR = "pgtune_log"
+LOG_DIR = "pgplanwise_log"
 
 # 서브커맨드 → 파일명 접두(라벨)
 KIND_LABEL = {"analyze": "analyze", "verify": "verify", "tune": "tune", "hint": "hint",
@@ -63,7 +63,7 @@ def write(kind: str, source: "str | None", content: str,
     now = datetime.now()
     path = log_path(kind, source, now)
 
-    head = ["=" * 64, f"[{now:%Y-%m-%d %H:%M:%S}] pgtune {kind}"]
+    head = ["=" * 64, f"[{now:%Y-%m-%d %H:%M:%S}] pgplanwise {kind}"]
     if dsn:
         head.append(f"DSN : {sqlguard.mask_dsn(dsn)}")      # 비밀번호는 로그에 남기지 않음
     if sql:

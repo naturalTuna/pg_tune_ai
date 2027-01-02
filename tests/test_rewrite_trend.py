@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgtune
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgplanwise
 """rewrite / script / capture / trend."""
 import json
 import os
@@ -19,7 +19,7 @@ import rewrite  # noqa: E402
 import trend  # noqa: E402
 import workload  # noqa: E402
 
-DSN, DB = os.environ.get("PGTUNE_TEST_DSN"), "pgtune_rw"
+DSN, DB = os.environ.get("PGPLANWISE_TEST_DSN"), "pgplanwise_rw"
 
 
 class SuggestTest(unittest.TestCase):
@@ -153,7 +153,7 @@ ALTER TABLE o SET (autovacuum_enabled = off);
 """
 
 
-@unittest.skipUnless(DSN, "PGTUNE_TEST_DSN 미설정")
+@unittest.skipUnless(DSN, "PGPLANWISE_TEST_DSN 미설정")
 class RewriteIntegrationTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -168,7 +168,7 @@ class RewriteIntegrationTest(unittest.TestCase):
         pgexec.run_psql(DSN, f"DROP DATABASE IF EXISTS {DB};")
 
     def cli(self, *args):
-        out = subprocess.run([sys.executable, os.path.join(ROOT, "pgtune.py")] + list(args), stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8")
+        out = subprocess.run([sys.executable, os.path.join(ROOT, "pgplanwise.py")] + list(args), stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8")
         self.assertEqual(out.returncode, 0, out.stderr)
         return out.stdout
 

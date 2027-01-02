@@ -1,4 +1,4 @@
-# pgtune — PostgreSQL 쿼리 튜닝 도구 (규칙엔진 + 실제 검증)
+# pgplanwise — PostgreSQL 쿼리 튜닝 도구 (규칙엔진 + 실제 검증)
 
 느린 쿼리를 **규칙**으로 진단하고, 추천은 **그 DB 의 플래너로 다시 확인**해서 보여주는 명령줄 도구입니다.
 
@@ -7,13 +7,13 @@
 - **AI 없음**: 같은 입력이면 항상 같은 결과이고, 근거가 숫자로 나옵니다
 - **PostgreSQL 13 ~ 19** (개발 기준 18)
 
-> 서버 사양으로 `postgresql.conf` 를 계산해 주는 웹 도구 PGTune 과는 다른 도구입니다.
+> 1.6.0 까지의 이름은 **pgtune** 입니다. `pgtune.py` 와 `PGTUNE_*` 환경변수도 계속 동작합니다.
 
 ```bash
-D="host=10.0.0.1 dbname=app user=pgtune"
-python3 pgtune.py health   --dsn "$D"                        # DB 상태 점검
-python3 pgtune.py workload --dsn "$D" --top 20               # 느린 쿼리 20개 진단 → 인덱스 추천
-python3 pgtune.py tune     --dsn "$D" --sql "SELECT ..."     # 쿼리 한 건
+D="host=10.0.0.1 dbname=app user=pgplanwise"
+python3 pgplanwise.py health   --dsn "$D"                        # DB 상태 점검
+python3 pgplanwise.py workload --dsn "$D" --top 20               # 느린 쿼리 20개 진단 → 인덱스 추천
+python3 pgplanwise.py tune     --dsn "$D" --sql "SELECT ..."     # 쿼리 한 건
 ```
 
 ```
@@ -40,12 +40,12 @@ python3 pgtune.py tune     --dsn "$D" --sql "SELECT ..."     # 쿼리 한 건
 
 ## 설치
 
-[Releases](https://github.com/naturalTuna/pgtune/releases) 에서 `pgtune-X.Y.Z.tar.gz` 와 `.sha256` 을 받아 서버로 옮깁니다.
+[Releases](https://github.com/naturalTuna/pgplanwise/releases) 에서 `pgplanwise-X.Y.Z.tar.gz` 와 `.sha256` 을 받아 서버로 옮깁니다.
 
 ```bash
-sha256sum -c pgtune-X.Y.Z.tar.gz.sha256
-tar -xzf pgtune-X.Y.Z.tar.gz && cd pgtune-X.Y.Z
-python3 pgtune.py --help          # 설치 없이 실행
+sha256sum -c pgplanwise-X.Y.Z.tar.gz.sha256
+tar -xzf pgplanwise-X.Y.Z.tar.gz && cd pgplanwise-X.Y.Z
+python3 pgplanwise.py --help          # 설치 없이 실행
 ```
 
 - RHEL / Rocky 8 과 9 의 기본 `python3` 로 그대로 실행됩니다
@@ -90,9 +90,9 @@ python3 pgtune.py --help          # 설치 없이 실행
 
 ```bash
 python3 -m unittest discover -s tests -v                       # 단위 테스트 (DB 불필요)
-PGTUNE_TEST_DSN="host=/tmp port=5432 user=postgres dbname=postgres" \
-  PGTUNE_TEST_STANDBY="host=/tmp port=5433 user=postgres dbname=postgres" \
-  python3 -m unittest discover -s tests -v                     # 실제 PG (테스트 서버에서만: pgtune_it 스키마, pgtune_wl / pgtune_up DB 생성 후 삭제, pg_stat_statements 초기화)
+PGPLANWISE_TEST_DSN="host=/tmp port=5432 user=postgres dbname=postgres" \
+  PGPLANWISE_TEST_STANDBY="host=/tmp port=5433 user=postgres dbname=postgres" \
+  python3 -m unittest discover -s tests -v                     # 실제 PG (테스트 서버에서만: pgplanwise_it 스키마, pgplanwise_wl / pgplanwise_up DB 생성 후 삭제, pg_stat_statements 초기화)
 ```
 
 통합 테스트는 이전 버전에서 재현됐던 사고를 그대로 시나리오로 갖고 있습니다:
@@ -102,13 +102,13 @@ GitHub Actions 에서 PostgreSQL 13 ~ 19 + hypopg + pg_stat_statements 로 자�
 
 ## 릴리스
 
-1. `setup.py`, `manifest.json`, `pgtune.py` 의 버전과 `CHANGELOG.md` 의 `## [X.Y.Z] - 날짜` 를 맞춰 PR 로 머지
+1. `setup.py`, `manifest.json`, `pgplanwise.py` 의 버전과 `CHANGELOG.md` 의 `## [X.Y.Z] - 날짜` 를 맞춰 PR 로 머지
 2. main 에서 태그 push: `git tag vX.Y.Z && git push origin vX.Y.Z`
 3. `release` 워크플로가 테스트 후 tarball 과 sha256 을 Release 에 올림
 
 ## License
 
-MIT License — Copyright (c) 2026 naturalTuna (https://github.com/naturalTuna/pgtune)
+MIT License — Copyright (c) 2026 naturalTuna (https://github.com/naturalTuna/pgplanwise)
 
 저작권 표기와 라이선스 문구(`LICENSE`)를 남기면 누구나 사용·수정·재배포할 수 있습니다.
 코드 파일 상단의 `SPDX-License-Identifier: MIT` / `Copyright (c) 2026 naturalTuna` 줄을 지우지 마세요.

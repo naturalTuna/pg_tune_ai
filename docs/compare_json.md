@@ -1,6 +1,6 @@
 # compare JSON 형식 (schema_version 1)
 
-`pgtune.py compare --format json` 의 표준 출력입니다. 필드 추가는 `schema_version` 을 올리지 않습니다.
+`pgplanwise.py compare --format json` 의 표준 출력입니다. 필드 추가는 `schema_version` 을 올리지 않습니다.
 `queryid` 는 문자열이고, 시간은 ms, cost 는 플래너 cost 입니다. 쿼리 원문이 들어 있습니다.
 
 | 필드 | 내용 |
@@ -39,5 +39,5 @@
 
 ## 스냅샷 파일
 
-`pgtune.py snapshot --out` 이 만드는 파일은 compare 입력용입니다. `kind` = `pgtune_snapshot` 과 자체 `schema_version` 이 있고,
-내용(설정, 테이블 크기와 인덱스, 쿼리별 EXPLAIN 계획)은 pgtune 내부 형식이라 다른 도구에서 읽는 용도로는 보장하지 않습니다.
+`pgplanwise.py snapshot --out` 이 만드는 파일은 compare 입력용입니다. `kind` = `pgplanwise_snapshot` 과 자체 `schema_version` 이 있고,
+내용(설정, 테이블 크기와 인덱스, 쿼리별 EXPLAIN 계획)은 pgplanwise 내부 형식이라 다른 도구에서 읽는 용도로는 보장하지 않습니다.

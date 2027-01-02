@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgtune
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgplanwise
 """health. 통합 테스트는 문제 상황을 실제로 만들어 확인한다."""
 import json
 import os
@@ -16,8 +16,8 @@ import htmlreport  # noqa: E402
 import pgexec  # noqa: E402
 import workload  # noqa: E402
 
-DSN, STANDBY = os.environ.get("PGTUNE_TEST_DSN"), os.environ.get("PGTUNE_TEST_STANDBY")
-DB, MB, GB = "pgtune_hc", health.MB, health.GB
+DSN, STANDBY = os.environ.get("PGPLANWISE_TEST_DSN"), os.environ.get("PGPLANWISE_TEST_STANDBY")
+DB, MB, GB = "pgplanwise_hc", health.MB, health.GB
 
 
 class UnitTest(unittest.TestCase):
@@ -82,7 +82,7 @@ DELETE FROM fat WHERE a % 5 <> 0;
 SORT = "SELECT count(*) FROM (SELECT a, b FROM tight WHERE a < 20000 ORDER BY b, a OFFSET 1) x"
 
 
-@unittest.skipUnless(DSN, "PGTUNE_TEST_DSN 미설정")
+@unittest.skipUnless(DSN, "PGPLANWISE_TEST_DSN 미설정")
 class HealthIntegrationTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -91,14 +91,14 @@ class HealthIntegrationTest(unittest.TestCase):
         cls.dsn = workload.db_dsn(DSN, DB)
         pgexec.run_psql(cls.dsn, SETUP)
         pgexec.run_psql(cls.dsn, "VACUUM ANALYZE fat;")
-        pgexec.run_psql(cls.dsn, "SELECT pg_create_physical_replication_slot('pgtune_hc_slot', true);")
+        pgexec.run_psql(cls.dsn, "SELECT pg_create_physical_replication_slot('pgplanwise_hc_slot', true);")
         pgexec.run_psql(cls.dsn, "SELECT pg_stat_statements_reset(); SET work_mem = '4MB'; SET max_parallel_workers_per_gather = 0; " + SORT + ";")
         time.sleep(1)                         # PG14 이하는 통계가 늦게 반영됨
         cls.r = health.run(cls.dsn, 64 * GB)
 
     @classmethod
     def tearDownClass(cls):
-        pgexec.run_psql(DSN, "SELECT pg_drop_replication_slot('pgtune_hc_slot');")
+        pgexec.run_psql(DSN, "SELECT pg_drop_replication_slot('pgplanwise_hc_slot');")
         pgexec.run_psql(DSN, f"DROP DATABASE IF EXISTS {DB};")
 
     def get(self, check, r=None):
@@ -134,7 +134,7 @@ class HealthIntegrationTest(unittest.TestCase):
         self.assertIn("Memory:", pgexec.run_psql(self.dsn, none + f"SET work_mem = '{f['evidence']['recommended'] // 1024}kB'; " + plan))
 
     def test_slot_and_settings(self):
-        self.assertIn("pgtune_hc_slot", self.get("replication_slot"))
+        self.assertIn("pgplanwise_hc_slot", self.get("replication_slot"))
         self.assertIn("shared_buffers", self.get("memory_setting"))
         self.assertEqual(self.r["ram_source"], "option")
 
@@ -177,16 +177,16 @@ class HealthIntegrationTest(unittest.TestCase):
         self.assertIn("&quot;No Pk&quot;", h)
 
     def test_low_privilege(self):
-        pgexec.run_psql(self.dsn, "DROP ROLE IF EXISTS pgtune_hc_low; CREATE ROLE pgtune_hc_low LOGIN PASSWORD 'x'; GRANT pg_monitor TO pgtune_hc_low;")
+        pgexec.run_psql(self.dsn, "DROP ROLE IF EXISTS pgplanwise_hc_low; CREATE ROLE pgplanwise_hc_low LOGIN PASSWORD 'x'; GRANT pg_monitor TO pgplanwise_hc_low;")
         try:
-            r = health.run(self.dsn + " user=pgtune_hc_low password=x")
+            r = health.run(self.dsn + " user=pgplanwise_hc_low password=x")
             self.assertEqual(r["skipped"], [])
             self.assertIsNone(r["ram_bytes"])
             self.assertIn("dirty", self.get("dead_tuples", r))
         finally:
-            pgexec.run_psql(self.dsn, "DROP ROLE pgtune_hc_low;")
+            pgexec.run_psql(self.dsn, "DROP ROLE pgplanwise_hc_low;")
 
-    @unittest.skipUnless(STANDBY, "PGTUNE_TEST_STANDBY 미설정")
+    @unittest.skipUnless(STANDBY, "PGPLANWISE_TEST_STANDBY 미설정")
     def test_standby(self):
         r = health.run(STANDBY)
         self.assertEqual(r["skipped"], [])

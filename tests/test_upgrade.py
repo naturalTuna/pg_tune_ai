@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgtune
-"""업그레이드 비교(snapshot / compare) 테스트. 통합 테스트는 PGTUNE_TEST_DSN 필요."""
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgplanwise
+"""업그레이드 비교(snapshot / compare) 테스트. 통합 테스트는 PGPLANWISE_TEST_DSN 필요."""
 import json
 import os
 import stat
@@ -16,8 +16,8 @@ import pgexec  # noqa: E402
 import upgrade as u  # noqa: E402
 import workload  # noqa: E402
 
-DSN = os.environ.get("PGTUNE_TEST_DSN")
-DB = "pgtune_up"
+DSN = os.environ.get("PGPLANWISE_TEST_DSN")
+DB = "pgplanwise_up"
 
 
 def scan(kind="Seq Scan", cost=100.0, rel="t", **kw):
@@ -78,7 +78,7 @@ class CompareTest(unittest.TestCase):
                 u.load_snapshot(p)
 
 
-@unittest.skipUnless(DSN, "PGTUNE_TEST_DSN 미설정")
+@unittest.skipUnless(DSN, "PGPLANWISE_TEST_DSN 미설정")
 class SnapshotTest(unittest.TestCase):
     """서버 하나로 '업그레이드 후 달라진 상태' 를 흉내 낸다: 인덱스와 함수를 없애고 설정을 바꿈."""
     @classmethod
@@ -112,7 +112,7 @@ SELECT pg_stat_statements_reset();""")
 
     @staticmethod
     def cli(*args, rc=0):
-        p = subprocess.run([sys.executable, os.path.join(ROOT, "pgtune.py"), *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8")
+        p = subprocess.run([sys.executable, os.path.join(ROOT, "pgplanwise.py"), *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8")
         if p.returncode != rc:
             raise AssertionError(p.stdout + p.stderr)
         return p.stdout + p.stderr
