@@ -156,7 +156,7 @@ ANALYZE orders; ANALYZE victim;
     def test_cli_tune_runs(self):
         out = subprocess.run([sys.executable, os.path.join(ROOT, "pgtune.py"), "--statement-timeout", "60s",
                               "tune", "--dsn", self.dsn, "--sql", "SELECT * FROM orders WHERE status = 'A'",
-                              "--no-log", "--no-hint"], capture_output=True, text=True)
+                              "--no-log", "--no-hint"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8")
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertIn("추천", out.stdout)
 

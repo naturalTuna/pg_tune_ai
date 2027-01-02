@@ -26,7 +26,7 @@
 | 이 문서의 버전 | pgtune 1.6.0 |
 | 무엇 | PostgreSQL 쿼리 / 인덱스 / DB 상태를 규칙으로 진단하고 실제 플래너로 검증하는 명령줄 도구 |
 | AI 사용 | 없음. 규칙 기반 |
-| 실행 환경 | Linux, Python 3.7 이상, `psql`. pip 패키지 불필요. Rocky / RHEL 8 의 기본 python3(3.6)로는 안 됨 |
+| 실행 환경 | Linux, Python 3.6 이상, `psql`. pip 패키지 불필요. Rocky / RHEL 8, 9 의 기본 python3 로 됨 (1.5.0 이하는 3.7 이상 필요) |
 | 대상 DB | PostgreSQL 13 ~ 19 |
 | 실행 방법 | `python3 pgtune.py <명령> [옵션]` (`pip3 install .` 했으면 `pgtune <명령>`) |
 | 대상 DB 변경 | 하지 않음. `--analyze` 를 줄 때만 쿼리를 실행하고 ROLLBACK |
@@ -131,7 +131,7 @@ python3 pgtune.py report --in before.json --title "운영 DB 점검" --author "�
 
 | 오류 (한국어 / 영어) | 조치 |
 |---|---|
-| `SyntaxError: future feature annotations is not defined` | Python 3.7 이상으로 실행 |
+| `SyntaxError: future feature annotations is not defined` | pgtune 1.5.0 이하를 Python 3.6 으로 실행한 것. 새 버전을 쓰거나 Python 3.7 이상으로 실행 |
 | DB 접속 실패 / cannot connect to the database | 아래 psql 원문을 보고 주소, 포트, pg_hba.conf, 비밀번호 확인 |
 | psql 이 없음 / psql not found | 클라이언트 설치 또는 PATH |
 | pg_stat_statements 가 접속한 DB 에 없음 / is not installed in the connected database | preload 등록 → 재시작 → `CREATE EXTENSION` |

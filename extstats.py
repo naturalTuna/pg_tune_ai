@@ -14,7 +14,6 @@ extstats.py  —  CREATE STATISTICS 추천
   표본은 TABLESAMPLE SYSTEM 으로 읽는다. 표본의 값은 출력하지 않는다.
 """
 
-from __future__ import annotations
 import itertools
 import json
 
@@ -65,7 +64,7 @@ def _ddl(info: dict, cols: list, kind: str) -> str:
 _KIND = {"dependencies": "f", "ndistinct": "d"}
 
 
-def check(dsn: str, rel: str, cols: list, kind: str) -> dict | None:
+def check(dsn: str, rel: str, cols: list, kind: str) -> "dict | None":
     """컬럼들이 얽혀 있으면 추천 1건, 아니면 None. kind: dependencies (= 조건) / ndistinct (GROUP BY)"""
     cols = list(dict.fromkeys(cols))[:MAX_COLS]
     if len(cols) < 2:

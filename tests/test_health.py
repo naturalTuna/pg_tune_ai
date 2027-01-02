@@ -146,7 +146,7 @@ class HealthIntegrationTest(unittest.TestCase):
         try:
             for sql in ("BEGIN; SELECT txid_current(); LOCK TABLE parent;", "SELECT count(*) FROM parent;"):
                 p = subprocess.Popen(["psql", "-X", "-q", "-d", clean], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                                     stderr=subprocess.DEVNULL, env=env, text=True)
+                                     stderr=subprocess.DEVNULL, env=env, encoding="utf-8")
                 ps.append(p)
                 p.stdin.write(sql + "\n")
                 p.stdin.flush()

@@ -14,7 +14,6 @@ planlog.py  —  auto_explain 로그 진단
   로그에는 실제 값이 들어 있으므로, 출력할 때는 쿼리와 조건의 값을 ? 로 바꾼다.
 """
 
-from __future__ import annotations
 import csv
 import gzip
 import hashlib
@@ -94,7 +93,7 @@ def records(f):
     return _stderr_records(lines())
 
 
-def parse(message: str) -> tuple | None:
+def parse(message: str) -> "tuple | None":
     """(ms, root) / root 가 None 이면 text 형식, False 면 깨진 JSON. 계획 로그가 아니면 None."""
     m = _DURATION.match(message)
     if not m:
@@ -112,7 +111,7 @@ def parse(message: str) -> tuple | None:
 # ---------------------------------------------------------------------------
 # 묶기
 # ---------------------------------------------------------------------------
-def collect(paths: list, min_ms: float = 0, log_db: str | None = None) -> dict:
+def collect(paths: list, min_ms: float = 0, log_db: "str | None" = None) -> dict:
     groups, info = {}, {"plans": 0, "text_format": 0, "broken": 0, "system": 0, "from": None, "to": None}
     for path in paths:
         f = _open(path)
@@ -176,8 +175,8 @@ def _clean(findings: list) -> list:
                  evidence=_mask(f["evidence"])) for f in findings]
 
 
-def run(paths: list, dsn: str | None = None, top: int = 20, min_ms: float = 0, log_db: str | None = None,
-        search_path: str | None = None, write_cost_us: float | None = None) -> dict:
+def run(paths: list, dsn: "str | None" = None, top: int = 20, min_ms: float = 0, log_db: "str | None" = None,
+        search_path: "str | None" = None, write_cost_us: "float | None" = None) -> dict:
     info = collect(paths, min_ms, log_db)
     picked = info["groups"][:top]
     queries = []

@@ -10,7 +10,6 @@ rewrite.py  —  쿼리를 고쳐서 빨라질 수 있는 곳 찾기
   쿼리를 실행하지 않는다.
 """
 
-from __future__ import annotations
 import re
 
 import analyzer
@@ -146,8 +145,8 @@ def verify(dsn: str, ex, sql: str, items: list) -> list:
     return out
 
 
-def run(dsn: str, sql: str | None = None, db: str | None = None, top: int = 50, sort: str = "total", min_calls: int = 10,
-        search_path: str | None = None) -> dict:
+def run(dsn: str, sql: "str | None" = None, db: "str | None" = None, top: int = 50, sort: str = "total", min_calls: int = 10,
+        search_path: "str | None" = None) -> dict:
     info = workload.server_info(dsn)
     target = db or info["db"]
     tdsn = workload.db_dsn(dsn, target) if target != info["db"] else dsn

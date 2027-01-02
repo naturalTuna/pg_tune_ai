@@ -19,10 +19,9 @@ verifier.py  —  인덱스 후보를 hypopg로 가상 검증 (③ 단계)
 사용: pgtune.py verify / tune
 """
 
-from __future__ import annotations
 import json
 import re
-from dataclasses import dataclass
+from compat import dataclass
 from typing import Optional
 
 import lang

@@ -8,11 +8,11 @@ lang.py  —  화면 언어 (ko / en) 와 UTF-8 이 아닌 환경 처리
   언어 결정 순서: --lang → PGTUNE_LANG → 로케일이 UTF-8 이면 ko, 아니면 en
   지금은 오류 / 안내 / --help 만 두 언어. 리포트 본문은 한국어.
 
-  로케일이 UTF-8 이 아니면 Python 을 UTF-8 모드로 다시 실행한다. 그대로 두면 한글 출력에서
+  로케일이 UTF-8 이 아니면 Python 을 UTF-8 모드(3.6 은 C.UTF-8 로케일)로 다시 실행한다. 그대로 두면 한글 출력에서
   UnicodeEncodeError 로 죽고, 명령줄의 SQL 과 psql 출력의 한글도 잘못 읽는다.
 """
 
-from __future__ import annotations
+import io
 import locale
 import os
 import re
@@ -60,29 +60,41 @@ def take_option(argv: list) -> tuple:
 
 
 def utf8_mode() -> None:
-    """로케일이 UTF-8 이 아니면 UTF-8 모드로 다시 실행 (한 번만)."""
+    """로케일이 UTF-8 이 아니면 UTF-8 로 다시 실행 (한 번만)."""
     enc = locale.getpreferredencoding(False).lower().replace("-", "").replace("_", "")
-    if enc == "utf8" or sys.flags.utf8_mode or os.environ.get("_PGTUNE_REEXEC"):
+    if enc == "utf8" or getattr(sys.flags, "utf8_mode", 0) or os.environ.get("_PGTUNE_REEXEC"):
         return
     env = dict(os.environ, PYTHONUTF8="1", _PGTUNE_REEXEC="1")
+    if sys.version_info < (3, 7):           # UTF-8 모드가 없으므로 로케일을 바꾼다. 화면 언어는 원래 로케일로 정해 둠
+        env.update(PGTUNE_LANG=detect(os.environ), LC_ALL="C.UTF-8")
     sys.stdout.flush()
     sys.stderr.flush()
     os.execve(sys.executable, [sys.executable] + sys.argv, env)
 
 
+def _reset(name: str, encoding: str, errors: str) -> None:
+    s = getattr(sys, name)
+    if hasattr(s, "reconfigure"):
+        s.reconfigure(encoding=encoding, errors=errors)
+    elif hasattr(s, "buffer"):              # 3.6
+        s.flush()
+        setattr(sys, name, io.TextIOWrapper(s.detach(), encoding=encoding, errors=errors, line_buffering=True))
+
+
 def fix_streams(json_output: bool = False) -> None:
     """출력할 수 없는 글자 때문에 죽지 않게. 한글을 못 쓰는 인코딩이면 UTF-8 로, EUC-KR 등은 못 쓰는 글자만 ? 로."""
-    for s in (sys.stdout, sys.stderr):
-        if not hasattr(s, "reconfigure") or not s.encoding:
+    for name in ("stdout", "stderr"):
+        s = getattr(sys, name)
+        if not hasattr(s, "buffer") or not s.encoding:
             continue
-        if json_output and s is sys.stdout:
-            s.reconfigure(encoding="utf-8")     # JSON 은 항상 UTF-8
+        if json_output and name == "stdout":
+            _reset(name, "utf-8", "strict")     # JSON 은 항상 UTF-8
             continue
         try:
             "가".encode(s.encoding)
-            s.reconfigure(errors="replace")
+            _reset(name, s.encoding, "replace")
         except UnicodeEncodeError:
-            s.reconfigure(encoding="utf-8", errors="replace")
+            _reset(name, "utf-8", "replace")
 
 
 def setup(argv: list) -> list:

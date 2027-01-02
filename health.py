@@ -16,7 +16,6 @@ health.py  —  DB 전체 상태 점검
   점검 하나가 권한 등으로 실패해도 나머지는 계속하고 skipped 에 이유를 남긴다.
 """
 
-from __future__ import annotations
 import json
 import re
 
@@ -93,7 +92,7 @@ def _span(minutes: float) -> str:
 class Ctx:
     """점검들이 같이 쓰는 정보."""
 
-    def __init__(self, dsn: str, ram: int | None = None):
+    def __init__(self, dsn: str, ram: "int | None" = None):
         self.dsn = dsn
         b = self.one("SELECT current_setting('server_version_num')::int AS num, current_setting('server_version') AS version, "
                      "current_database() AS db, pg_is_in_recovery() AS standby, "
@@ -109,7 +108,7 @@ class Ctx:
             except (RuntimeError, AttributeError):
                 pass
 
-    def rows(self, sql: str, variables: dict | None = None) -> list:
+    def rows(self, sql: str, variables: "dict | None" = None) -> list:
         return json.loads(pgexec.run_psql(self.dsn, f"SELECT coalesce(json_agg(t), '[]') FROM ({sql}) t;", variables) or "[]")
 
     def one(self, sql: str) -> dict:
@@ -125,7 +124,7 @@ class Ctx:
         return self.conf[name]["setting"] == self.conf[name]["boot_val"]
 
 
-def finding(check: str, severity: str, obj: str | None, message: str, suggestion: str, sql: list | None = None, **evidence) -> dict:
+def finding(check: str, severity: str, obj: "str | None", message: str, suggestion: str, sql: "list | None" = None, **evidence) -> dict:
     return {"check": check, "severity": severity, "object": obj, "message": message, "suggestion": suggestion,
             "sql": sql or [], "evidence": evidence}
 
@@ -571,7 +570,7 @@ CHECK_NAMES = ("autovacuum_off", "cache_hit", "checkpoint", "checksum_failure", 
                "work_mem", "work_mem_query", "xid_wraparound")
 
 
-def run(dsn: str, ram: int | None = None, only: list | None = None) -> dict:
+def run(dsn: str, ram: "int | None" = None, only: "list | None" = None) -> dict:
     c = Ctx(dsn, ram)
     found, skipped = [], []
     for cat, fns in CHECKS.items():

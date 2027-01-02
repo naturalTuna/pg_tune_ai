@@ -16,13 +16,13 @@ workload.py  —  느린 쿼리 Top N 일괄 진단  [naturalTuna]
   JSON 형식: docs/workload_json.md (바꿀 때 SCHEMA_VERSION 과 문서를 같이 수정)
 """
 
-from __future__ import annotations
 import json
 import re
 import uuid
 from datetime import datetime, timezone
 
 import lang
+from compat import from_iso
 import analyzer
 import extstats
 import index_check
@@ -77,7 +77,7 @@ def db_dsn(dsn: str, db: str) -> str:
 PG_MIN, PG_MAX = 13, 19      # 지원 범위. manifest.json 의 requires.pg, CI 매트릭스와 같아야 함 (테스트로 확인)
 
 
-def check_version(num: int) -> str | None:
+def check_version(num: int) -> "str | None":
     """지원보다 낮으면 오류, 높으면 경고 문구. 범위 안이면 None."""
     major = num // 10000
     if major < PG_MIN:
@@ -185,7 +185,7 @@ def _fold(tok: str) -> str:
     return sqlguard.unquote_ident(tok) if tok.startswith('"') else tok.lower()
 
 
-def parse_write(sql: str) -> dict | None:
+def parse_write(sql: str) -> "dict | None":
     """쓰기 문장 → {schema, rel, kind, set_cols}. DELETE 는 인덱스를 바로 고치지 않으므로 세지 않는다."""
     try:
         code = sqlguard.code_only(sql)
@@ -222,7 +222,7 @@ SELECT coalesce(json_agg(t), '[]') FROM (
 """
 
 
-def fetch_writes(dsn: str, tdsn: str, db: str, search_path: str | None) -> dict:
+def fetch_writes(dsn: str, tdsn: str, db: str, search_path: "str | None") -> dict:
     """{최상위 테이블: [{kind, rows, set_cols}]}"""
     sch = verifier.run_sql(dsn, "SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace "
                                 "WHERE e.extname = 'pg_stat_statements';").strip()
@@ -292,7 +292,7 @@ JOIN pg_stats s ON s.schemaname = n.nspname AND s.tablename = c.relname AND s.at
 """
 
 
-def skew_of(nd: float, nulls: float, freqs: list | None) -> dict | None:
+def skew_of(nd: float, nulls: float, freqs: "list | None") -> "dict | None":
     """{kind, avg, rare, common, share} (0 ~ 1). rare: 평균으로는 흔해 보이지만 드문 값이 있음 / common: 그 반대.
     share: 흔한 값들이 차지하는 행의 비율."""
     if not freqs or not nd or nd < 2:
@@ -380,7 +380,7 @@ def find_skew(dsn: str, queries: list, tables: dict) -> None:
 _COUNTLESS = ("Aggregate", "Group", "Unique", "Limit", "SetOp", "WindowAgg")
 
 
-def returned_rows(plan: dict) -> float | None:
+def returned_rows(plan: dict) -> "float | None":
     """쿼리가 돌려줄(또는 고칠) 행 수 추정. 집계나 LIMIT 이 있으면 행 수로 조건의 비율을 알 수 없으므로 None."""
     if plan.get("Node Type") == "ModifyTable":
         plan = (plan.get("Plans") or [{}])[0]
@@ -389,7 +389,7 @@ def returned_rows(plan: dict) -> float | None:
     return float(plan.get("Plan Rows", 0))
 
 
-def common_share(actual: float, common: float | None, few: float | None, share: float) -> tuple:
+def common_share(actual: float, common: "float | None", few: "float | None", share: float) -> tuple:
     """(흔한 값으로 조회하는 비율, 근거). 호출당 행 수가 두 경우 사이 어디인지로 계산하고,
     행 수로 알 수 없으면 값의 빈도만큼 조회한다고 가정한다."""
     if common is None or few is None or common < 2 * max(few, 1):
@@ -397,7 +397,7 @@ def common_share(actual: float, common: float | None, few: float | None, share: 
     return min(max((actual - few) / (common - few), 0.0), 1.0), "rows"
 
 
-def apply_values(dsn: str, ex: Explainer, queries: list) -> None:
+def apply_values(dsn: str, ex: "Explainer", queries: list) -> None:
     """쏠림이 큰 $n 에 통계의 흔한 값 / 드문 값을 넣어 본다. 이 쿼리의 cost 는 두 cost 의 가중 평균이 된다.
     q["variants"] = [(비중, {sql, generic})...]"""
     for q in queries:
@@ -435,7 +435,7 @@ def apply_values(dsn: str, ex: Explainer, queries: list) -> None:
                     q["cands"].append(item)
 
 
-def measure(ex: Explainer, queries: list, ddls: list, hide: list | None = None) -> tuple:
+def measure(ex: "Explainer", queries: list, ddls: list, hide: "list | None" = None) -> tuple:
     """queries 를 한 번에 EXPLAIN → ({queryid: cost}, {queryid: 마지막 ddl 을 썼는지}, {queryid: 값별 cost})"""
     flat, parts = [], []
     for q in queries:
@@ -481,7 +481,7 @@ def suggest_statistics(dsn: str, queries: list) -> list:
     return sorted(found.values(), key=lambda s: (min(x["rank"] for x in s["queries"]), s["ddl"]))
 
 
-def suggest_rare_partial(ex: Explainer, queries: list, chosen: list, tables: dict) -> None:
+def suggest_rare_partial(ex: "Explainer", queries: list, chosen: list, tables: dict) -> None:
     """드문 값을 실제로 넣어 보고, 그 값만 담는 partial 인덱스가 도움이 되는지 확인해 skew 에 붙인다.
     얼마나 자주 드문 값으로 조회하는지는 알 수 없어 우선순위 점수에는 넣지 않는다.
     값은 DB 안 비교에만 쓰고 DDL 에는 '<드문 값>' 으로 적는다."""
@@ -517,8 +517,8 @@ CLEANUP_LABEL = {"replaced": "추천 인덱스가 대신함", "duplicate": "다�
                  "unused": "통계 기간 동안 사용 기록 없음", "invalid": "INVALID — 조회에 안 쓰이고 쓰기 비용만 발생"}
 
 
-def plan_cleanup(dsn: str, ex: Explainer, indexes: list, chosen: list, cost_with, base: dict, tables: dict,
-                 writes: dict, write_cost_us: float, others: list | None = None) -> dict:
+def plan_cleanup(dsn: str, ex: "Explainer", indexes: list, chosen: list, cost_with, base: dict, tables: dict,
+                 writes: dict, write_cost_us: float, others: "list | None" = None) -> dict:
     """진단한 쿼리가 읽는 테이블의 기존 인덱스 중 지워도 되는 후보.
     hypopg 로 그 인덱스를 숨겼을 때 진단한 쿼리가 5% 이상 나빠지면 뺀다."""
     roots = {(t.get("root") or r): t for r, t in tables.items()}
@@ -635,7 +635,7 @@ def fix_typed_params(sql: str, ver: int = PG_MAX * 10000) -> str:
 _OFFSET = re.compile(r"\bOFFSET\b", re.I)
 
 
-def infer_limit(sql: str, rows: int, calls: int) -> str | None:
+def infer_limit(sql: str, rows: int, calls: int) -> "str | None":
     """LIMIT $n 을 실제 값으로 바꾼 쿼리. 플래너는 LIMIT $n 을 "전체의 10%" 로 가정해 순위가 뒤바뀔 수 있다.
     호출마다 반환 행 수가 똑같았을 때만(rows 가 calls 로 나누어떨어짐) 그 값을 LIMIT 으로 본다.
     맨 바깥의 LIMIT 하나뿐이고 OFFSET 이 없을 때만 — 그 외에는 None."""
@@ -673,7 +673,7 @@ _PREPARED = "pgtune_q"      # 이름을 바꿔 가며 쓰면 실행할 때마다
 class Explainer:
     """여러 쿼리를 한 세션(READ ONLY + ROLLBACK)에서 EXPLAIN. 가상 인덱스를 얹어서도 실행."""
 
-    def __init__(self, dsn: str, search_path: str | None = None, hypopg: str | None = None):
+    def __init__(self, dsn: str, search_path: "str | None" = None, hypopg: "str | None" = None):
         self.dsn, self.search_path = dsn, search_path
         self.hypopg = sqlguard.quote_ident(hypopg) if hypopg else None
         self._ver = None
@@ -692,7 +692,7 @@ class Explainer:
         return {"sql": sql, "generic": True} if self.version() >= GENERIC_PLAN_MIN \
             else {"sql": sql, "generic": False, "prepare": max_param(sql)}
 
-    def run(self, queries: list, ddls: list | None = None, hide: list | None = None) -> tuple:
+    def run(self, queries: list, ddls: "list | None" = None, hide: "list | None" = None) -> tuple:
         """queries: [{sql, generic}] → ([root...], [가상 인덱스 oid...]). hide: 없는 것으로 칠 기존 인덱스"""
         queries = [self._how(q) for q in queries]
         mark = "__PGT_" + uuid.uuid4().hex
@@ -809,7 +809,7 @@ def index_filter_candidates(plan: dict) -> list:
     return out
 
 
-def make_ddl(rel: str, cols, include=(), pred: str | None = None) -> str:
+def make_ddl(rel: str, cols, include=(), pred: "str | None" = None) -> str:
     return (f"CREATE INDEX ON {rel} ({', '.join(analyzer._col_sql(c) for c in cols)})"
             + (f" INCLUDE ({', '.join(sqlguard.quote_ident(c) for c in include)})" if include else "")
             + (f" WHERE {pred}" if pred else ""))
@@ -883,7 +883,7 @@ def _names(cols) -> set:
     return {analyzer._col_name(c) for c in cols}
 
 
-def _pred_key(pred: str | None) -> str:
+def _pred_key(pred: "str | None") -> str:
     return re.sub(r"[\s()]+", "", pred or "").lower()
 
 
@@ -893,7 +893,7 @@ def _holds(ix: dict, include) -> bool:
     return set(include) <= have
 
 
-def covered_by(cols, indexes: list, include=(), pred: str | None = None) -> str | None:
+def covered_by(cols, indexes: list, include=(), pred: "str | None" = None) -> "str | None":
     """후보와 같거나 후보를 앞부분으로 가진 기존 인덱스 이름. partial 은 조건까지 같아야 한다."""
     want = [_key(c) for c in cols]
     for ix in indexes:
@@ -903,7 +903,7 @@ def covered_by(cols, indexes: list, include=(), pred: str | None = None) -> str 
     return None
 
 
-def replaceable(cols, indexes: list, include=(), pred: str | None = None) -> list:
+def replaceable(cols, indexes: list, include=(), pred: "str | None" = None) -> list:
     """후보를 만들면 필요 없어질 수 있는 기존 인덱스 (후보의 앞부분과 같고 제약용이 아닌 것)."""
     want = [_key(c) for c in cols]
     have = _names(cols) | set(include)
@@ -1053,7 +1053,7 @@ def add_partial_candidates(queries: list, tables: dict) -> None:
 _STAR = re.compile(r"(?:\b(?:SELECT|DISTINCT|ALL|RETURNING)|,|\.)\s*\*", re.I)
 
 
-def needed_columns(sql: str, columns: dict) -> list | None:
+def needed_columns(sql: str, columns: dict) -> "list | None":
     """쿼리 본문에 이름이 나오는 이 테이블의 컬럼. * 가 있으면 None.
     (실행계획의 Output 은 안 쓰는 컬럼까지 나오는 경우가 있어 쓰지 않음)"""
     code = sqlguard.code_only(sql)
@@ -1063,7 +1063,7 @@ def needed_columns(sql: str, columns: dict) -> list | None:
     return [c for c in columns if c in words]
 
 
-def include_for(keys, sqls: list, columns: dict) -> list | None:
+def include_for(keys, sqls: list, columns: dict) -> "list | None":
     """keys 인덱스에 더하면 테이블을 안 읽어도 되는 컬럼. 만들 가치가 없으면 None."""
     need = []
     for s in sqls:
@@ -1078,7 +1078,7 @@ def include_for(keys, sqls: list, columns: dict) -> list | None:
     return inc
 
 
-def existing_cols(ix: dict) -> list | None:
+def existing_cols(ix: dict) -> "list | None":
     """기존 인덱스의 키를 후보 컬럼 표기로. 표기할 수 없는 정렬 옵션이면 None."""
     out = []
     for k, o in zip(ix["keys"], ix["options"]):
@@ -1380,9 +1380,9 @@ def _recommend(ex: Explainer, queries: list, tables: dict) -> tuple:
     return chosen, excluded, cost_with
 
 
-def run(dsn: str, db: str | None = None, top: int = 20, sort: str = "total", min_calls: int = 10,
-        search_path: str | None = None, write_cost_us: float | None = None, others: list | None = None,
-        source: dict | None = None) -> dict:
+def run(dsn: str, db: "str | None" = None, top: int = 20, sort: str = "total", min_calls: int = 10,
+        search_path: "str | None" = None, write_cost_us: "float | None" = None, others: "list | None" = None,
+        source: "dict | None" = None) -> dict:
     """others: 같은 클러스터의 나머지 노드 DSN (미사용 인덱스 판정에만 씀)
     source: pg_stat_statements 대신 진단할 쿼리 (fetch_top 과 같은 모양). planlog 가 로그의 쿼리를 넘긴다"""
     write_cost_us = WRITE_COST_US if write_cost_us is None else write_cost_us
@@ -1507,7 +1507,7 @@ def _dur(ms: float) -> str:
 
 def local_time(iso: str) -> str:
     """ISO 8601(UTC) → 이 컴퓨터의 시간대로."""
-    return datetime.fromisoformat(iso).astimezone().strftime("%Y-%m-%d %H:%M")
+    return from_iso(iso).astimezone().strftime("%Y-%m-%d %H:%M")
 
 
 def _size(b: int) -> str:

@@ -14,7 +14,6 @@ pgexec.py  —  psql 실행 공통부
         set_timeouts() 로 CLI 에서 변경
 """
 
-from __future__ import annotations
 import os
 import re
 import subprocess
@@ -27,7 +26,7 @@ STATEMENT_TIMEOUT = os.environ.get("PGTUNE_STATEMENT_TIMEOUT", "5min")
 LOCK_TIMEOUT = os.environ.get("PGTUNE_LOCK_TIMEOUT", "5s")
 
 
-def set_timeouts(statement: str | None = None, lock: str | None = None) -> None:
+def set_timeouts(statement: "str | None" = None, lock: "str | None" = None) -> None:
     global STATEMENT_TIMEOUT, LOCK_TIMEOUT
     if statement:
         STATEMENT_TIMEOUT = statement
@@ -63,7 +62,7 @@ def _timeout_sets(clean: str) -> str:
                    if v and f"{k}=" not in given)
 
 
-def run_psql(dsn: str, script: str, variables: dict | None = None) -> str:
+def run_psql(dsn: str, script: str, variables: "dict | None" = None) -> str:
     """psql 로 스크립트 실행. 실패하면 RuntimeError(psql stderr)."""
     clean, env = _env(dsn)
     args = ["psql", "-X", "-q", "-At", "-v", "ON_ERROR_STOP=1"]
@@ -72,7 +71,7 @@ def run_psql(dsn: str, script: str, variables: dict | None = None) -> str:
     if clean:
         args += ["-d", clean]
     try:
-        proc = subprocess.run(args, input=_timeout_sets(clean) + script, capture_output=True, env=env,
+        proc = subprocess.run(args, input=_timeout_sets(clean) + script, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
                               encoding="utf-8", errors="replace")
     except FileNotFoundError:
         raise RuntimeError(lang.t("psql 이 없음 — PostgreSQL 클라이언트를 설치하거나 PATH 에 추가",

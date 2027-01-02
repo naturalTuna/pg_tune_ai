@@ -12,9 +12,8 @@ stats_check.py  —  플랜에 나온 테이블의 통계 / vacuum 상태 점검
   를 확인해 조치를 제안한다.
 """
 
-from __future__ import annotations
 import json
-from dataclasses import dataclass, asdict
+from compat import dataclass, asdict
 
 import analyzer
 

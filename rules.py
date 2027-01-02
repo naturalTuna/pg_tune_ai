@@ -23,7 +23,6 @@ rules.py  —  규칙 파일 (JSON)
   파일의 내용은 비교에만 쓰고 SQL 로 실행하지 않는다.
 """
 
-from __future__ import annotations
 import hashlib
 import importlib
 import json
@@ -75,8 +74,8 @@ THRESHOLDS.update({f"health.{k}": ("health", "T", k, d) for k, d in _HEALTH.item
 
 disabled: set = set()
 plan_rules: list = []
-loaded: dict | None = None           # {"version", "sha256", "file"}
-server_num: int | None = None        # pg_min / pg_max 판단용. 모르면 모든 규칙 적용
+loaded: "dict | None" = None           # {"version", "sha256", "file"}
+server_num: "int | None" = None        # pg_min / pg_max 판단용. 모르면 모든 규칙 적용
 _defaults: dict = {}
 
 

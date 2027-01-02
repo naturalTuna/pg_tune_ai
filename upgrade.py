@@ -17,7 +17,6 @@ upgrade.py  —  업그레이드 전후 실행계획 비교  [naturalTuna]
   JSON 형식: docs/compare_json.md
 """
 
-from __future__ import annotations
 import json
 import os
 from datetime import datetime, timezone
@@ -98,8 +97,8 @@ def load_snapshot(path: str) -> dict:
     return d
 
 
-def snapshot(dsn: str, db: str | None = None, top: int = 100, sort: str = "total", min_calls: int = 1,
-             search_path: str | None = None, queries: list | None = None) -> dict:
+def snapshot(dsn: str, db: "str | None" = None, top: int = 100, sort: str = "total", min_calls: int = 1,
+             search_path: "str | None" = None, queries: "list | None" = None) -> dict:
     """queries 가 있으면 pg_stat_statements 대신 그 쿼리들(다른 스냅샷의 queries)의 계획을 뜬다."""
     info = workload.server_info(dsn)
     target = db or info["db"]
@@ -258,7 +257,7 @@ def classify(a: dict, b: dict) -> str:
     return "worse" if ratio > WORSE else "better" if ratio < BETTER else "changed"
 
 
-def restore_plans(dsn: str, search_path: str | None, before: dict, r: dict) -> None:
+def restore_plans(dsn: str, search_path: "str | None", before: dict, r: dict) -> None:
     """PG19 이상: 나빠진 쿼리에 구버전 계획을 advice 로 주고, 신버전에서 정말 그 계획이 되는지 확인해 plan_advice 를 채운다."""
     worse = [q for q in r["queries"] if q["status"] == "worse"]
     if not worse or not plan_advice.available(dsn, r["after"]["server_version_num"])[0]:

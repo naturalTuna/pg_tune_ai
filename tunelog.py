@@ -19,7 +19,6 @@ tunelog.py  —  pgtune 실행 로그 기록 헬퍼
 기본적으로 항상 로그를 남기며, pgtune 의 --no-log 옵션으로 끌 수 있다.
 """
 
-from __future__ import annotations
 import hashlib
 import os
 import sys
@@ -36,7 +35,7 @@ KIND_LABEL = {"analyze": "analyze", "verify": "verify", "tune": "tune", "hint": 
               "health": "health"}
 
 
-def query_id(source: str | None) -> str:
+def query_id(source: "str | None") -> str:
     """SQL(또는 plan-file 경로)로부터 짧고 안정적인 쿼리 식별자를 만든다."""
     if not source:
         return "noquery"
@@ -44,15 +43,15 @@ def query_id(source: str | None) -> str:
     return hashlib.md5(normalized.encode("utf-8")).hexdigest()[:8]
 
 
-def log_path(kind: str, source: str | None, when: datetime | None = None) -> str:
+def log_path(kind: str, source: "str | None", when: "datetime | None" = None) -> str:
     when = when or datetime.now()
     label = KIND_LABEL.get(kind, kind)
     fname = f"{label}_{query_id(source)}_{when:%Y%m%d}.log"
     return os.path.join(LOG_DIR, fname)
 
 
-def write(kind: str, source: str | None, content: str,
-          dsn: str | None = None, sql: str | None = None,
+def write(kind: str, source: "str | None", content: str,
+          dsn: "str | None" = None, sql: "str | None" = None,
           echo: bool = True) -> str:
     """로그 1건을 기록하고 파일 경로를 반환한다.
 

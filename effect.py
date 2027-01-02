@@ -13,7 +13,6 @@ effect.py  —  추천을 적용하기 전과 후의 실제 실행시간 비교
   쿼리를 실행하지 않고, 추정 cost 가 아니라 실제로 걸린 시간을 비교한다.
 """
 
-from __future__ import annotations
 import json
 
 import lang
@@ -56,7 +55,7 @@ SELECT coalesce(json_agg(t), '[]') FROM (
     return {r["queryid"]: r for r in rows}, since
 
 
-def delta(before: dict, now: dict | None, reset: bool) -> dict | None:
+def delta(before: dict, now: "dict | None", reset: bool) -> "dict | None":
     """적용 뒤에 실행된 것만. 그 사이 초기화됐으면 지금 값이 곧 적용 뒤의 값."""
     if not now:
         return None

@@ -74,10 +74,14 @@ class ContractTest(unittest.TestCase):
         mods = {os.path.basename(p)[:-3] for p in glob.glob(os.path.join(ROOT, "*.py"))} - {"setup"}
         self.assertEqual(mods, set(re.findall(r'"(\w+)"', re.search(r"py_modules=\[(.*?)\]", read("setup.py"), re.S).group(1))))
 
-    def test_python37_syntax(self):
+    def test_python36_syntax(self):
+        """RHEL / Rocky 8 의 기본 python3 (3.6) 에서 읽히는 문법인지. 실제 실행은 CI 의 EL8 작업에서 확인."""
         for p in glob.glob(os.path.join(ROOT, "*.py")):
             with open(p, encoding="utf-8") as f:
-                ast.parse(f.read(), p, feature_version=(3, 7))
+                src = f.read()
+            self.assertNotRegex(src, r"(?m)^from __future__ import annotations", p)
+            if sys.version_info >= (3, 8):
+                ast.parse(src, p, feature_version=(3, 6))
 
     def test_usage_error_is_2(self):
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as cm:
@@ -96,7 +100,7 @@ class ContractTest(unittest.TestCase):
         try:
             for cmd, extra in args.items():
                 out = subprocess.run([sys.executable, os.path.join(ROOT, "pgtune.py"), cmd, "--dsn", DSN,
-                                      "--format", "json"] + extra, capture_output=True, text=True)
+                                      "--format", "json"] + extra, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8")
                 self.assertEqual(out.returncode, 0, out.stderr)
                 r = json.loads(out.stdout)                       # stdout 에는 JSON 만
                 self.assertEqual(list(r)[:3], HEAD)
@@ -109,7 +113,7 @@ class ContractTest(unittest.TestCase):
     @unittest.skipUnless(DSN, "PGTUNE_TEST_DSN 미설정")
     def test_failure_is_1_and_stdout_empty(self):
         out = subprocess.run([sys.executable, os.path.join(ROOT, "pgtune.py"), "analyze", "--dsn", DSN, "--format", "json",
-                              "--sql", "SELECT * FROM no_such_table"], capture_output=True, text=True)
+                              "--sql", "SELECT * FROM no_such_table"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8")
         self.assertEqual((out.returncode, out.stdout), (1, ""))
         self.assertIn("no_such_table", out.stderr)
 

@@ -36,13 +36,12 @@ pgtune.py  —  규칙 기반 PostgreSQL 쿼리 튜닝 (AI 없음, 표준 라이
     pg_hint_plan 실행계획 대안 실험 (LOAD 만, CREATE EXTENSION 불필요, superuser 계정)
 """
 
-from __future__ import annotations
 import argparse
 import json
 import os
 import re
 import sys
-from dataclasses import asdict
+from compat import asdict
 from datetime import datetime, timezone
 
 import lang
@@ -442,7 +441,8 @@ def build_parser():
     p.add_argument("--lang", choices=lang.LANGS,
                    help=lang.t("오류 / 안내 / 도움말 언어 (기본: 로케일이 UTF-8 이면 ko, 아니면 en). PGTUNE_LANG 로도 지정",
                                "language of errors and help (default: ko if the locale is UTF-8, otherwise en). Also set by PGTUNE_LANG"))
-    sub = p.add_subparsers(dest="command", required=True)
+    sub = p.add_subparsers(dest="command")
+    sub.required = True         # 인자로는 3.7 부터
 
     def common(sp, need_sql=True, need_dsn=True):
         sp.add_argument("--dsn", required=need_dsn)

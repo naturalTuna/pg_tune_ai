@@ -26,9 +26,8 @@ index_check.py  —  인덱스 상태 점검 (카탈로그 기반)
 사용: pgtune.py index-check
 """
 
-from __future__ import annotations
 import json
-from dataclasses import asdict, dataclass
+from compat import asdict, dataclass
 
 import nodes
 import pgexec
@@ -112,7 +111,7 @@ def _mb(b) -> float:
     return round((b or 0) / 1024 / 1024, 1)
 
 
-def check_unused(idx: dict, stats_since: str = "불명", ha: dict | None = None) -> IndexIssue | None:
+def check_unused(idx: dict, stats_since: str = "불명", ha: "dict | None" = None) -> "IndexIssue | None":
     if idx["idx_scan"] != 0 or idx["is_constraint"]:
         return None
     note = " " + nodes.note(ha) + "." if ha and ha["ha"] else ""
@@ -126,7 +125,7 @@ def check_unused(idx: dict, stats_since: str = "불명", ha: dict | None = None)
         f"통계 수집 시작({stats_since})이 최근이면 아직 판단하기 이르다." + note)
 
 
-def check_rarely_used(idx: dict, min_scans: int) -> IndexIssue | None:
+def check_rarely_used(idx: dict, min_scans: int) -> "IndexIssue | None":
     if idx["is_constraint"] or idx["idx_scan"] == 0 or idx["idx_scan"] >= min_scans:
         return None
     return IndexIssue(
@@ -136,7 +135,7 @@ def check_rarely_used(idx: dict, min_scans: int) -> IndexIssue | None:
         "비용 대비 효용 검토. 쓰기 부담을 상쇄할 만큼 조회에 기여하는지 확인.")
 
 
-def check_invalid(idx: dict) -> IndexIssue | None:
+def check_invalid(idx: dict) -> "IndexIssue | None":
     if idx["is_valid"]:
         return None
     return IndexIssue(
@@ -146,7 +145,7 @@ def check_invalid(idx: dict) -> IndexIssue | None:
         f"DROP INDEX CONCURRENTLY {idx['qual_index']}; 후 다시 생성 (또는 REINDEX INDEX CONCURRENTLY).")
 
 
-def check_large(idx: dict, ratio: float = 0.5) -> IndexIssue | None:
+def check_large(idx: dict, ratio: float = 0.5) -> "IndexIssue | None":
     tb, ib = idx["table_bytes"], idx["index_bytes"]
     if tb == 0 or ib < 10 * 1024 * 1024 or ib < tb * ratio:
         return None
@@ -158,7 +157,7 @@ def check_large(idx: dict, ratio: float = 0.5) -> IndexIssue | None:
         "인덱스 전체를 읽으므로 한가한 시간에) 로 실측 후 REINDEX INDEX CONCURRENTLY 검토.")
 
 
-def check_bloat_exact(dsn: str, idx: dict, min_density: float = 50.0) -> IndexIssue | None:
+def check_bloat_exact(dsn: str, idx: dict, min_density: float = 50.0) -> "IndexIssue | None":
     if idx["am"] != "btree" or idx["index_bytes"] < 10 * 1024 * 1024:
         return None
     rows = pgexec.run_psql(dsn, "SELECT avg_leaf_density, leaf_fragmentation FROM pgstatindex(:'i');",
@@ -249,7 +248,7 @@ def pgstattuple_available(dsn: str) -> bool:
         return False
 
 
-def report(dsn: str, min_scans: int, exact_bloat: bool = False, others: list | None = None) -> dict:
+def report(dsn: str, min_scans: int, exact_bloat: bool = False, others: "list | None" = None) -> dict:
     """index-check 의 JSON 본문."""
     ha = nodes.collect(dsn, others)
     issues = diagnose(dsn, min_scans, exact_bloat, ha=ha)
@@ -257,8 +256,8 @@ def report(dsn: str, min_scans: int, exact_bloat: bool = False, others: list | N
             "issues": [asdict(i) for i in issues]}
 
 
-def diagnose(dsn: str, min_scans: int, exact_bloat: bool = False, others: list | None = None,
-             ha: dict | None = None) -> list:
+def diagnose(dsn: str, min_scans: int, exact_bloat: bool = False, others: "list | None" = None,
+             ha: "dict | None" = None) -> list:
     indexes = fetch_indexes(dsn)
     stats_since = fetch_stats_reset(dsn)
     ha = ha or nodes.collect(dsn, others)

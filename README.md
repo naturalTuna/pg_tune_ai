@@ -2,7 +2,7 @@
 
 느린 쿼리를 **규칙**으로 진단하고, 추천은 **그 DB 의 플래너로 다시 확인**해서 보여주는 명령줄 도구입니다.
 
-- **폐쇄망에서 바로**: Python 3.7+ 표준 라이브러리와 `psql` 만 사용. pip 패키지 없음
+- **폐쇄망에서 바로**: Python 3.6+ 표준 라이브러리와 `psql` 만 사용. pip 패키지 없음
 - **읽기만**: 추천 SQL 을 실행하지 않습니다. 적용 / 되돌리기 파일을 만들어 드리고 실행은 사람이 합니다
 - **AI 없음**: 같은 입력이면 항상 같은 결과이고, 근거가 숫자로 나옵니다
 - **PostgreSQL 13 ~ 19** (개발 기준 18)
@@ -48,7 +48,7 @@ tar -xzf pgtune-X.Y.Z.tar.gz && cd pgtune-X.Y.Z
 python3 pgtune.py --help          # 설치 없이 실행
 ```
 
-- RHEL / Rocky 8 의 기본 `python3` 는 3.6 이라 안 됩니다. `python39` 등을 설치해 `python3.9 pgtune.py` 로 실행하세요
+- RHEL / Rocky 8 과 9 의 기본 `python3` 로 그대로 실행됩니다
 - 대상 DB 에는 `pg_stat_statements` (워크로드 진단) 와 `hypopg` (인덱스 검증) 를 권장합니다 → [준비 방법](docs/guide.md#대상-db-준비)
 - [pg_project](https://github.com/naturalTuna/pg_project) 번들에는 `tools/pg_tune/` 에 들어 있습니다
 
