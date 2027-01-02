@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgtune
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgplanwise
 """
 rules.py  —  규칙 파일 (JSON)
 
   프로그램을 다시 설치하지 않고 판단 기준을 바꾸거나 규칙을 더한다. 폐쇄망에는 이 파일만 반입하면 된다.
-    pgtune.py rules --dump > rules.json        지금 쓰는 값 전부를 파일로
-    pgtune.py --rules rules.json workload ...  또는 환경변수 PGTUNE_RULES
+    pgplanwise.py rules --dump > rules.json        지금 쓰는 값 전부를 파일로
+    pgplanwise.py --rules rules.json workload ...  또는 환경변수 PGPLANWISE_RULES
 
   {
     "format": 1,

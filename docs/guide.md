@@ -1,4 +1,4 @@
-# pgtune 사용 가이드
+# pgplanwise 사용 가이드
 
 [설치](#설치) · [대상 DB 준비](#대상-db-준비) · [처음 써 보기](#처음-써-보기) · [상황별 사용법](#상황별-사용법) · [결과 읽는 법](#결과-읽는-법) · [명령별 상세](#명령별-상세) · [문제 해결](#문제-해결)
 
@@ -20,25 +20,25 @@
 
 ### 받아서 옮기기 (폐쇄망)
 
-1. 인터넷 되는 PC 에서 [Releases](https://github.com/naturalTuna/pgtune/releases) 의 `pgtune-X.Y.Z.tar.gz` 와 `.sha256` 을 받습니다
+1. 인터넷 되는 PC 에서 [Releases](https://github.com/naturalTuna/pgplanwise/releases) 의 `pgplanwise-X.Y.Z.tar.gz` 와 `.sha256` 을 받습니다
 2. 두 파일을 서버로 옮깁니다
 3. 풀어서 바로 실행합니다
 
 ```bash
-sha256sum -c pgtune-X.Y.Z.tar.gz.sha256
-tar -xzf pgtune-X.Y.Z.tar.gz && cd pgtune-X.Y.Z
-python3 pgtune.py --version
-python3 pgtune.py --help
-python3 pgtune.py workload --help      # 명령별 옵션
+sha256sum -c pgplanwise-X.Y.Z.tar.gz.sha256
+tar -xzf pgplanwise-X.Y.Z.tar.gz && cd pgplanwise-X.Y.Z
+python3 pgplanwise.py --version
+python3 pgplanwise.py --help
+python3 pgplanwise.py workload --help      # 명령별 옵션
 ```
 
-`pgtune` 명령으로 쓰고 싶으면 `pip3 install .` (setuptools 필요). [pg_project](https://github.com/naturalTuna/pg_project) 번들로 설치했으면 `tools/pg_tune/` 에 이미 들어 있습니다.
+`pgplanwise` 명령으로 쓰고 싶으면 `pip3 install .` (setuptools 필요). [pg_project](https://github.com/naturalTuna/pg_project) 번들로 설치했으면 `tools/pg_tune/` 에 이미 들어 있습니다.
 
 ### 업데이트와 삭제
 
 설치 과정이 따로 없어, 새 버전 폴더를 풀어 쓰고 예전 폴더를 지우면 됩니다. 지우기 전에 아래는 따로 보관하세요.
 
-- `pgtune_log/` (실행한 위치에 생김), `snapshot` / `capture` / `workload` JSON, 직접 만든 규칙 파일
+- `pgplanwise_log/` (실행한 위치에 생김), `snapshot` / `capture` / `workload` JSON, 직접 만든 규칙 파일
 
 대상 DB 에는 남는 것이 없습니다. extension 을 이 도구 때문에 만들었다면 `DROP EXTENSION hypopg;`.
 
@@ -65,8 +65,8 @@ SELECT name, default_version, installed_version FROM pg_available_extensions
 **전용 계정 (권장, PG14 이상)**
 
 ```sql
-CREATE ROLE pgtune LOGIN PASSWORD '...';
-GRANT pg_read_all_data, pg_read_all_stats TO pgtune;
+CREATE ROLE pgplanwise LOGIN PASSWORD '...';
+GRANT pg_read_all_data, pg_read_all_stats TO pgplanwise;
 ```
 
 - `pg_read_all_stats` 가 없으면 다른 계정의 쿼리가 보이지 않습니다
@@ -74,7 +74,7 @@ GRANT pg_read_all_data, pg_read_all_stats TO pgtune;
 - UPDATE / DELETE 쿼리는 EXPLAIN 만 해도 쓰기 권한이 필요해, 이 계정으로는 건너뜁니다
 - 실행계획 실험(pg_hint_plan)은 superuser 로만 됩니다
 
-**접속 정보 (`--dsn`)**: `"host=10.0.0.1 port=5432 dbname=app user=pgtune"` 또는 `postgresql://...`. 비밀번호는 `~/.pgpass` 를 권장합니다.
+**접속 정보 (`--dsn`)**: `"host=10.0.0.1 port=5432 dbname=app user=pgplanwise"` 또는 `postgresql://...`. 비밀번호는 `~/.pgpass` 를 권장합니다.
 `password=` 로 적어도 `ps` 에는 보이지 않지만 셸 기록에는 남습니다.
 
 ## 처음 써 보기
@@ -82,8 +82,8 @@ GRANT pg_read_all_data, pg_read_all_stats TO pgtune;
 아래는 PostgreSQL 18.7 에 40만 행짜리 `orders` 테이블을 만들어 실제로 실행한 결과입니다.
 
 ```bash
-D="host=10.0.0.1 dbname=demo user=pgtune"
-python3 pgtune.py workload --dsn "$D" --top 5
+D="host=10.0.0.1 dbname=demo user=pgplanwise"
+python3 pgplanwise.py workload --dsn "$D" --top 5
 ```
 
 ```
@@ -115,10 +115,10 @@ python3 pgtune.py workload --dsn "$D" --top 5
 ### "전체적으로 느려요" : 정기 점검
 
 ```bash
-python3 pgtune.py health      --dsn "$D" --ram 64GB                      # 1. DB 상태부터
-python3 pgtune.py workload    --dsn "$D" --top 20                        # 2. 느린 쿼리와 인덱스
-python3 pgtune.py rewrite     --dsn "$D"                                 # 3. 쿼리를 고쳐야 하는 것
-python3 pgtune.py index-check --dsn "$D" --node "host=10.0.0.2"          # 4. 안 쓰는 인덱스 (HA 면 모든 노드)
+python3 pgplanwise.py health      --dsn "$D" --ram 64GB                      # 1. DB 상태부터
+python3 pgplanwise.py workload    --dsn "$D" --top 20                        # 2. 느린 쿼리와 인덱스
+python3 pgplanwise.py rewrite     --dsn "$D"                                 # 3. 쿼리를 고쳐야 하는 것
+python3 pgplanwise.py index-check --dsn "$D" --node "host=10.0.0.2"          # 4. 안 쓰는 인덱스 (HA 면 모든 노드)
 ```
 
 `health` 를 먼저 하는 이유: 통계가 낡았거나 VACUUM 이 밀려 있으면 인덱스 추천도 부정확합니다. 그것부터 해결하고 `workload` 를 돌리세요.
@@ -126,8 +126,8 @@ python3 pgtune.py index-check --dsn "$D" --node "host=10.0.0.2"          # 4. �
 ### "이 쿼리가 느려요" : 한 건
 
 ```bash
-python3 pgtune.py tune --dsn "$D" --sql "SELECT ..."              # 추정만
-python3 pgtune.py tune --dsn "$D" --sql "SELECT ..." --analyze    # 실제 실행해서 시간까지 비교
+python3 pgplanwise.py tune --dsn "$D" --sql "SELECT ..."              # 추정만
+python3 pgplanwise.py tune --dsn "$D" --sql "SELECT ..." --analyze    # 실제 실행해서 시간까지 비교
 ```
 
 `$1` 이 있으면 실제 값을 넣어서 주세요. SQL 이 길면 `--sql "$(cat q.sql)"`.
@@ -135,11 +135,11 @@ python3 pgtune.py tune --dsn "$D" --sql "SELECT ..." --analyze    # 실제 실�
 ### 추천을 적용하고 효과 확인
 
 ```bash
-python3 pgtune.py workload --dsn "$D" --format json --no-log > before.json   # 1. 적용 직전에
-python3 pgtune.py script   --in before.json --out apply.sql --index 1        # 2. 1번만 적용하는 파일
+python3 pgplanwise.py workload --dsn "$D" --format json --no-log > before.json   # 1. 적용 직전에
+python3 pgplanwise.py script   --in before.json --out apply.sql --index 1        # 2. 1번만 적용하는 파일
 less apply.sql                                                               # 3. 직접 검토
 psql "$D" -f apply.sql                                                       # 4. 사람이 실행 (권한 있는 계정)
-python3 pgtune.py effect   --before before.json --dsn "$D"                   # 5. 며칠 뒤 비교
+python3 pgplanwise.py effect   --before before.json --dsn "$D"                   # 5. 며칠 뒤 비교
 psql "$D" -f apply_rollback.sql                                              # 효과가 없으면 되돌리기
 ```
 
@@ -157,8 +157,8 @@ psql "$D" -f apply_rollback.sql                                              # �
 
 ```bash
 psql -XqAt -c "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT ..." > plan.json   # 접속되는 곳에서
-python3 pgtune.py analyze --plan-file plan.json                                  # 다른 곳에서 진단
-python3 pgtune.py plan-log --file postgresql-Mon.log                             # 로그만 있을 때
+python3 pgplanwise.py analyze --plan-file plan.json                                  # 다른 곳에서 진단
+python3 pgplanwise.py plan-log --file postgresql-Mon.log                             # 로그만 있을 때
 ```
 
 ### 고객사 제출용 리포트
@@ -182,16 +182,16 @@ python3 pgtune.py plan-log --file postgresql-Mon.log                            
 
 # 명령별 상세
 
-공통: `--format json`, 전역 옵션 `--statement-timeout 30s`, `--lock-timeout 5s`, `--rules 파일` 은 **명령 앞에** 적습니다 (`pgtune.py --statement-timeout 30s workload ...`). `--lang ko|en` 은 어디에 적어도 됩니다.
+공통: `--format json`, 전역 옵션 `--statement-timeout 30s`, `--lock-timeout 5s`, `--rules 파일` 은 **명령 앞에** 적습니다 (`pgplanwise.py --statement-timeout 30s workload ...`). `--lang ko|en` 은 어디에 적어도 됩니다.
 
 ## 워크로드 진단 (`workload`)
 
 pg_stat_statements 상위 N개 쿼리를 한 번에 진단합니다. 쿼리는 실행하지 않고 EXPLAIN 만 하며(확장 통계 확인 때만 테이블 일부를 읽음), 추천 SQL 도 출력만 합니다.
 
 ```bash
-python3 pgtune.py workload --dsn "host=10.0.0.1 dbname=app user=pgtune" --top 20
-python3 pgtune.py workload --dsn "..." --sort mean --min-calls 100 --search-path app,public
-python3 pgtune.py workload --dsn "..." --format json --no-log > result.json
+python3 pgplanwise.py workload --dsn "host=10.0.0.1 dbname=app user=pgplanwise" --top 20
+python3 pgplanwise.py workload --dsn "..." --sort mean --min-calls 100 --search-path app,public
+python3 pgplanwise.py workload --dsn "..." --format json --no-log > result.json
 ```
 
 | 옵션 | 기본 | 내용 |
@@ -275,7 +275,7 @@ B-tree 로 안 되는 조건은 따로 보여줍니다.
 `idx_scan` 은 노드마다 따로 셉니다. 스탠바이에서만 쓰는 조회용 인덱스는 프라이머리에서 0 으로 보입니다. 나머지 노드를 모두 알려 주면 합쳐서 판단합니다.
 
 ```bash
-python3 pgtune.py workload --dsn "host=10.0.0.1 dbname=app user=pgtune" --node "host=10.0.0.2" --node "host=10.0.0.3"
+python3 pgplanwise.py workload --dsn "host=10.0.0.1 dbname=app user=pgplanwise" --node "host=10.0.0.2" --node "host=10.0.0.3"
 ```
 
 물리 복제 노드만 됩니다. 복제 연결 수보다 적게 지정하면 빠진 노드 수와 함께 경고합니다. 쿼리 목록(pg_stat_statements)은 `--dsn` 노드 것만 봅니다.
@@ -292,7 +292,7 @@ python3 pgtune.py workload --dsn "host=10.0.0.1 dbname=app user=pgtune" --node "
 - `LIMIT $1` 은 호출마다 반환 행 수가 같을 때만 실제 값으로 바꿔 진단합니다. 아니면 플래너가 전체의 10% 를 읽는다고 가정합니다 (해당 쿼리에 표시)
 - PG18 부터 `IN (1,2,3)` 은 목록이 하나로 합쳐져 저장되어 cost 가 실제보다 낮게 나올 수 있습니다 (해당 쿼리에 표시)
 - DELETE, VACUUM, WAL 증가와 `WITH` / 트리거 / 함수 안의 쓰기는 부담에 넣지 않습니다. 인덱스 크기는 표시만 합니다
-- superuser 로 실행하면 pgtune 의 EXPLAIN 은 pg_stat_statements 에 남지 않습니다. 일반 계정이면 진단한 쿼리마다 몇 개씩 남습니다 (반복 실행해도 늘지 않음). PG15 이하에서는 그 안에 값 쏠림 확인에 쓴 실제 값이 포함될 수 있습니다
+- superuser 로 실행하면 pgplanwise 의 EXPLAIN 은 pg_stat_statements 에 남지 않습니다. 일반 계정이면 진단한 쿼리마다 몇 개씩 남습니다 (반복 실행해도 늘지 않음). PG15 이하에서는 그 안에 값 쏠림 확인에 쓴 실제 값이 포함될 수 있습니다
 - UPDATE / DELETE 는 EXPLAIN 만 해도 그 테이블의 쓰기 권한이 필요합니다. 읽기 전용 계정이면 건너뛰고 이유를 표시합니다
 
 JSON 형식은 [docs/workload_json.md](workload_json.md).
@@ -303,10 +303,10 @@ JSON 형식은 [docs/workload_json.md](workload_json.md).
 
 ```bash
 # 1) 구버전: 상위 100개 쿼리와 계획을 파일로 저장 (pg_stat_statements 필요)
-python3 pgtune.py snapshot --dsn "host=old dbname=app user=postgres" --out before.json
+python3 pgplanwise.py snapshot --dsn "host=old dbname=app user=postgres" --out before.json
 
 # 2) 파일을 옮겨서 신버전과 비교 (데이터를 옮기고 ANALYZE 까지 끝낸 뒤)
-python3 pgtune.py compare --before before.json --dsn "host=new dbname=app user=postgres"
+python3 pgplanwise.py compare --before before.json --dsn "host=new dbname=app user=postgres"
 ```
 
 신버전 결과도 파일로 남기려면 `snapshot --queries before.json --out after.json` 후 `compare --before before.json --after after.json`.
@@ -342,10 +342,10 @@ python3 pgtune.py compare --before before.json --dsn "host=new dbname=app user=p
 
 ```bash
 # 1) 인덱스를 만들기 직전
-python3 pgtune.py workload --dsn "..." --format json --no-log > before.json
+python3 pgplanwise.py workload --dsn "..." --format json --no-log > before.json
 # 2) 추천 인덱스를 만들고 평소처럼 운영
 # 3) 나중에
-python3 pgtune.py effect --before before.json --dsn "..."
+python3 pgplanwise.py effect --before before.json --dsn "..."
 ```
 
 - pg_stat_statements 누적값의 차이로 계산하므로 1) 은 꼭 적용 **직전**에 만드세요
@@ -357,8 +357,8 @@ python3 pgtune.py effect --before before.json --dsn "..."
 "가끔만 느린 쿼리" 를 그때의 실제 계획으로 진단합니다. 로그 파일만 있으면 DB 에 접속하지 않아도 됩니다.
 
 ```bash
-python3 pgtune.py plan-log --file postgresql-Mon.log
-python3 pgtune.py plan-log --file postgresql.csv --dsn "..."     # 인덱스 후보를 hypopg 로 검증
+python3 pgplanwise.py plan-log --file postgresql-Mon.log
+python3 pgplanwise.py plan-log --file postgresql.csv --dsn "..."     # 인덱스 후보를 hypopg 로 검증
 ```
 
 서버 설정 예 (새 접속부터 적용, 재시작 불필요)
@@ -378,8 +378,8 @@ auto_explain.log_timing = off         # 그 부담을 줄임
 ## 쿼리 고치기 (`rewrite`)
 
 ```bash
-python3 pgtune.py rewrite --dsn "..."                       # pg_stat_statements 상위 50개
-python3 pgtune.py rewrite --dsn "..." --sql "SELECT ..."    # 하나만
+python3 pgplanwise.py rewrite --dsn "..."                       # pg_stat_statements 상위 50개
+python3 pgplanwise.py rewrite --dsn "..." --sql "SELECT ..."    # 하나만
 ```
 
 | 찾는 것 | 고친 쿼리 |
@@ -393,21 +393,21 @@ python3 pgtune.py rewrite --dsn "..." --sql "SELECT ..."    # 하나만
 ## 적용 스크립트 (`script`)
 
 ```bash
-python3 pgtune.py workload --dsn "..." --format json --no-log > before.json
-python3 pgtune.py script --in before.json --out apply.sql --index 1 --index 2
+python3 pgplanwise.py workload --dsn "..." --format json --no-log > before.json
+python3 pgplanwise.py script --in before.json --out apply.sql --index 1 --index 2
 #  → apply.sql, apply_rollback.sql
 ```
 
-pgtune 은 파일만 만들고 실행하지 않습니다. 인덱스 이름이 `_ptidx` 로 끝나도록 정해져 있어 되돌리기 파일이 정확히 그 인덱스만 지웁니다.
+pgplanwise 는 파일만 만들고 실행하지 않습니다. 인덱스 이름이 `_ptidx` 로 끝나도록 정해져 있어 되돌리기 파일이 정확히 그 인덱스만 지웁니다.
 `--with-cleanup` 을 주면 기존 인덱스 삭제도 **주석으로** 넣습니다. 적용한 뒤에는 같은 `before.json` 으로 `effect` 를 실행하면 됩니다.
 
 ## 기간별 비교 (`capture` / `trend`)
 
 ```bash
 # cron: 매일 새벽 한 번
-0 6 * * * python3 /opt/pgtune/pgtune.py capture --dsn "..." --dir /var/lib/pgtune/captures
+0 6 * * * python3 /opt/pgplanwise/pgplanwise.py capture --dsn "..." --dir /var/lib/pgplanwise/captures
 # 최근 3개 파일로 [이전 구간] 과 [최근 구간] 비교
-python3 pgtune.py trend --dir /var/lib/pgtune/captures
+python3 pgplanwise.py trend --dir /var/lib/pgplanwise/captures
 ```
 
 - "어제부터 느려졌다" 는 말을 들었을 때 어떤 쿼리가 달라졌는지, 읽는 양이 늘었는지 시간만 늘었는지 보여줍니다
@@ -417,8 +417,8 @@ python3 pgtune.py trend --dir /var/lib/pgtune/captures
 ## DB 상태 점검 (`health`)
 
 ```bash
-python3 pgtune.py health --dsn "..." --ram 64GB
-python3 pgtune.py health --dsn "..." --only vacuum --only schema
+python3 pgplanwise.py health --dsn "..." --ram 64GB
+python3 pgplanwise.py health --dsn "..." --only vacuum --only schema
 ```
 
 | 분야 | 점검하는 것 |
@@ -437,9 +437,9 @@ python3 pgtune.py health --dsn "..." --only vacuum --only schema
 ## 제출용 리포트 (`report`)
 
 ```bash
-python3 pgtune.py index-check --dsn "..." --format json > index.json
-python3 pgtune.py effect --before before.json --dsn "..." --format json --no-log > effect.json
-python3 pgtune.py report --in before.json --in effect.json --in index.json \
+python3 pgplanwise.py index-check --dsn "..." --format json > index.json
+python3 pgplanwise.py effect --before before.json --dsn "..." --format json --no-log > effect.json
+python3 pgplanwise.py report --in before.json --in effect.json --in index.json \
   --title "○○ 운영 DB 성능 점검" --author "홍길동" --out report.html
 ```
 
@@ -470,10 +470,10 @@ HTML 파일 하나이고 외부 주소를 쓰지 않습니다. 브라우저에�
 판단 기준을 바꾸거나 규칙을 더할 때 프로그램을 다시 설치하지 않아도 됩니다. 폐쇄망에는 이 JSON 파일만 반입하면 됩니다.
 
 ```bash
-python3 pgtune.py rules                       # 기준값과 설명
-python3 pgtune.py rules --dump > rules.json   # 지금 값을 파일로
-python3 pgtune.py rules --check rules.json    # 틀린 곳이 없는지, 무엇이 달라지는지
-python3 pgtune.py --rules rules.json health --dsn "..."
+python3 pgplanwise.py rules                       # 기준값과 설명
+python3 pgplanwise.py rules --dump > rules.json   # 지금 값을 파일로
+python3 pgplanwise.py rules --check rules.json    # 틀린 곳이 없는지, 무엇이 달라지는지
+python3 pgplanwise.py --rules rules.json health --dsn "..."
 ```
 
 ```json
@@ -512,8 +512,8 @@ python3 pgtune.py --rules rules.json health --dsn "..."
   DML 을 `--analyze` 할 땐 이 점을 알고 쓰세요.
 - 더 안전하게 쓰려면 **검증 전용 계정**을 권장합니다 (PG14+):
   ```sql
-  CREATE ROLE pgtune LOGIN PASSWORD '...';
-  GRANT pg_read_all_data, pg_read_all_stats TO pgtune;
+  CREATE ROLE pgplanwise LOGIN PASSWORD '...';
+  GRANT pg_read_all_data, pg_read_all_stats TO pgplanwise;
   -- hypopg 함수는 기본적으로 PUBLIC 실행 가능. pg_hint_plan 실험만 superuser 필요
   ```
 - 인덱스 추천은 cost(추정) 기준입니다. `tune` / `verify` 는 **쓰기 부하(INSERT/UPDATE 비용)를 반영하지 않습니다** (`workload` 만 추정치로 반영).
@@ -522,9 +522,9 @@ python3 pgtune.py --rules rules.json health --dsn "..."
 
 ## 로그와 언어
 
-- `tune` / `workload` / `compare` / `effect` / `plan-log` / `health` 는 실행한 위치의 `pgtune_log/{명령}_{id}_{날짜}.log` 에 결과를 이어서 기록합니다. `--no-log` 로 끕니다
+- `tune` / `workload` / `compare` / `effect` / `plan-log` / `health` 는 실행한 위치의 `pgplanwise_log/{명령}_{id}_{날짜}.log` 에 결과를 이어서 기록합니다. `--no-log` 로 끕니다
 - DSN 비밀번호는 가리고, 디렉토리 700 / 파일 600 입니다. `tune` 에 넣은 SQL 은 **그대로** 남습니다
-- 오류, 안내, `--help` 는 로케일이 UTF-8 이면 한국어, 아니면 영어입니다. `--lang ko|en` 또는 `PGTUNE_LANG`
+- 오류, 안내, `--help` 는 로케일이 UTF-8 이면 한국어, 아니면 영어입니다. `--lang ko|en` 또는 `PGPLANWISE_LANG`
 - cron 처럼 `LANG` 이 비어 있는 곳에서는 영어로 나옵니다
 - 리포트 본문은 한국어만 있습니다. 서버 콘솔에서 한글이 안 보이면 파일로 저장해 PC 에서 보세요
 
@@ -532,9 +532,9 @@ python3 pgtune.py --rules rules.json health --dsn "..."
 
 | 변수 | 내용 |
 |---|---|
-| `PGTUNE_LANG` | 화면 언어 `ko` / `en` |
-| `PGTUNE_RULES` | 규칙 파일 경로 |
-| `PGTUNE_STATEMENT_TIMEOUT` / `PGTUNE_LOCK_TIMEOUT` | 시간제한 기본값 (5min / 5s) |
+| `PGPLANWISE_LANG` | 화면 언어 `ko` / `en` |
+| `PGPLANWISE_RULES` | 규칙 파일 경로 |
+| `PGPLANWISE_STATEMENT_TIMEOUT` / `PGPLANWISE_LOCK_TIMEOUT` | 시간제한 기본값 (5min / 5s) |
 | `PGPASSWORD`, `PGPASSFILE`, `PGSSLMODE` 등 | psql 이 그대로 사용 |
 
 ## 문제 해결

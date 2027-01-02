@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgtune
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgplanwise
 """
 upgrade.py  —  업그레이드 전후 실행계획 비교  [naturalTuna]
 
-  1) 구버전:  pgtune.py snapshot --dsn "..." --out before.json          (pg_stat_statements 상위 쿼리 + 계획)
-  2) 신버전:  pgtune.py compare --before before.json --dsn "..."        (같은 쿼리의 계획을 떠서 비교)
-     파일끼리: pgtune.py snapshot --queries before.json --out after.json 후 compare --before ... --after ...
+  1) 구버전:  pgplanwise.py snapshot --dsn "..." --out before.json          (pg_stat_statements 상위 쿼리 + 계획)
+  2) 신버전:  pgplanwise.py compare --before before.json --dsn "..."        (같은 쿼리의 계획을 떠서 비교)
+     파일끼리: pgplanwise.py snapshot --queries before.json --out after.json 후 compare --before ... --after ...
 
   - 두 서버가 서로 접속할 수 없어도 됨 (파일 하나만 옮기면 됨)
   - 쿼리는 실행하지 않음: READ ONLY + EXPLAIN (ANALYZE 없음)
@@ -31,7 +31,7 @@ import verifier
 import workload
 
 SCHEMA_VERSION = 1
-SNAPSHOT_KIND = "pgtune_snapshot"
+SNAPSHOT_KIND = "pgplanwise_snapshot"
 WORSE, BETTER = 1.2, 1 / 1.2      # 계획이 바뀌고 cost 가 이 배수를 넘으면 나빠짐 / 좋아짐
 COST_ONLY = 2.0                   # 계획은 같은데 cost 만 이 배수 이상이면 데이터 / 통계 차이 의심
 ROWS_DIFF = 1.5                   # 테이블 행 수가 이 배수 이상 다르면 비교 조건이 다름
@@ -55,8 +55,8 @@ SETTINGS = ["work_mem", "effective_cache_size", "shared_buffers", "random_page_c
 def fetch_settings(dsn: str) -> dict:
     return json.loads(pgexec.run_psql(
         dsn, "SELECT coalesce(json_object_agg(name, current_setting(name)), '{}') FROM pg_settings "
-             "WHERE name LIKE 'enable\\_%' OR name IN (SELECT json_array_elements_text(:'pgtune_n'::json));",
-        {"pgtune_n": json.dumps(SETTINGS)}))
+             "WHERE name LIKE 'enable\\_%' OR name IN (SELECT json_array_elements_text(:'pgplanwise_n'::json));",
+        {"pgplanwise_n": json.dumps(SETTINGS)}))
 
 
 SIZE_Q = """
@@ -67,14 +67,14 @@ SELECT coalesce(json_object_agg(r, json_build_object(
              OR x.oid IN (SELECT relid FROM pg_partition_tree(c.oid))),
   'analyzed', EXISTS (SELECT 1 FROM pg_stats s JOIN pg_namespace n ON n.nspname = s.schemaname
                       WHERE n.oid = c.relnamespace AND s.tablename = c.relname))), '{}')
-FROM json_array_elements_text(:'pgtune_r'::json) r JOIN pg_class c ON c.oid = to_regclass(r);
+FROM json_array_elements_text(:'pgplanwise_r'::json) r JOIN pg_class c ON c.oid = to_regclass(r);
 """
 
 
 def table_info(dsn: str, rels: list) -> dict:
     if not rels:
         return {}
-    sizes = json.loads(pgexec.run_psql(dsn, SIZE_Q, {"pgtune_r": json.dumps(rels)}))
+    sizes = json.loads(pgexec.run_psql(dsn, SIZE_Q, {"pgplanwise_r": json.dumps(rels)}))
     meta = workload.fetch_tables(dsn, rels)
     return {r: dict(v, indexes=sorted(f"{i['name'].split('.')[-1]} ({', '.join(i['keys'])})"
                                       + (f" INCLUDE ({', '.join(i['include'])})" if i["include"] else "")
@@ -90,8 +90,8 @@ _KEEP = ("queryid", "rank", "query", "calls", "total_ms", "mean_ms", "rows")
 def load_snapshot(path: str) -> dict:
     with open(path, encoding="utf-8") as f:
         d = json.load(f)
-    if not isinstance(d, dict) or d.get("kind") != SNAPSHOT_KIND:
-        raise ValueError(lang.t(f"{path}: pgtune snapshot 파일이 아님", f"{path}: not a pgtune snapshot file"))
+    if not isinstance(d, dict) or d.get("kind") not in (SNAPSHOT_KIND, "pgtune_snapshot"):
+        raise ValueError(lang.t(f"{path}: pgplanwise snapshot 파일이 아님", f"{path}: not a pgplanwise snapshot file"))
     if d.get("schema_version") != SCHEMA_VERSION:
         raise ValueError(lang.t(f"{path}: snapshot 형식 버전 {d.get('schema_version')} 은 지원하지 않음 (지원: {SCHEMA_VERSION})", f"{path}: unsupported snapshot format version {d.get('schema_version')} (supported: {SCHEMA_VERSION})"))
     return d
@@ -240,7 +240,7 @@ def advice(before: dict, after: dict, a: dict, b: dict, status: str) -> list:
             out.append(f"{r} 행 수가 다름 ({ta['rows']:,} → {tb['rows']:,}) — 데이터를 맞추거나 ANALYZE 후 다시 비교")
     if status in ("worse", "cost_up") and not out:
         out.append("실제 값으로 두 버전에서 EXPLAIN (ANALYZE, BUFFERS) 를 비교. "
-                   "신버전이 실제로도 느리면 pgtune.py tune --sql \"...\" 로 진단")
+                   "신버전이 실제로도 느리면 pgplanwise.py tune --sql \"...\" 로 진단")
     return out
 
 
@@ -364,8 +364,8 @@ def format_report(r: dict, show_all: bool = False) -> str:
                 L.append(f"        {plan_advice.set_sql(q['plan_advice']['advice'], True)}")
     if any(q["plan_advice"] for q in r["queries"]):
         L += ["", "※ 되돌리기 전에 실제 시간을 꼭 비교할 것 — cost 만 커지고 실제로는 빨라졌을 수 있음.",
-              "  쿼리를 고칠 수 없으면 pg_stash_advice 로 고정: SELECT pg_create_advice_stash('pgtune'); "
-              "SELECT pg_set_stashed_advice('pgtune', <신버전의 queryid>, '<위의 내용>');"]
+              "  쿼리를 고칠 수 없으면 pg_stash_advice 로 고정: SELECT pg_create_advice_stash('pgplanwise'); "
+              "SELECT pg_set_stashed_advice('pgplanwise', <신버전의 queryid>, '<위의 내용>');"]
     L += ["", "=== 한계 ===",
           "  - 쿼리를 실행하지 않고 계획과 cost(추정)만 비교. cost 계산식이 버전마다 조금 달라 작은 차이는 의미 없음",
           "  - 신버전에 구버전과 비슷한 양의 데이터가 있고 ANALYZE 가 끝나 있어야 함 (통계만 옮기면 안 됨 — 플래너가 실제 파일 크기를 봄)",

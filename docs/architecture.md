@@ -1,6 +1,6 @@
-# pgtune 구조
+# pgplanwise 구조
 
-pgtune 이 어떤 순서로 판단하고, 대상 DB 에 무엇을 하는지 설명합니다. 사용법은 [guide.md](guide.md).
+pgplanwise 가 어떤 순서로 판단하고, 대상 DB 에 무엇을 하는지 설명합니다. 사용법은 [guide.md](guide.md).
 
 ## 한 장 요약
 
@@ -12,7 +12,7 @@ flowchart LR
         L["auto_explain 로그"]
         F["예전에 저장한 JSON"]
     end
-    subgraph P["pgtune (Python 표준 라이브러리)"]
+    subgraph P["pgplanwise (Python 표준 라이브러리)"]
         G["sqlguard<br/>한 문장인지 검사"] --> A["analyzer<br/>실행계획 규칙 진단"]
         A --> V["검증<br/>hypopg · pg_hint_plan · pg_plan_advice · SET"]
         V --> R["추천 + 근거 숫자"]
@@ -75,7 +75,7 @@ flowchart TB
 
 | 파일 | 하는 일 |
 |---|---|
-| `pgtune.py` | 명령줄, 화면과 JSON 출력, `tune` 의 추천 정리 |
+| `pgplanwise.py` | 명령줄, 화면과 JSON 출력, `tune` 의 추천 정리 |
 | `pgexec.py` | `psql` 실행. 비밀번호를 환경변수로 넘기고 시간제한을 걸음 |
 | `sqlguard.py` | SQL 을 문장 단위로 나눠 한 문장만 허용, 값 가리기 |
 | `analyzer.py` | 실행계획 규칙, 인덱스 후보 만들기 |
@@ -115,7 +115,7 @@ flowchart TB
 
 | 파일 | 만드는 명령 | 내용 |
 |---|---|---|
-| `./pgtune_log/*.log` | 진단 명령 (`--no-log` 로 끔) | 리포트 사본. `tune` 은 입력한 SQL 이 그대로 들어감 |
+| `./pgplanwise_log/*.log` | 진단 명령 (`--no-log` 로 끔) | 리포트 사본. `tune` 은 입력한 SQL 이 그대로 들어감 |
 | snapshot JSON | `snapshot` | 쿼리 원문 + 실행계획 |
 | capture JSON | `capture` | 쿼리 원문 + 통계 |
 | `*.sql`, `*_rollback.sql` | `script` | 적용 / 되돌리기 SQL |
@@ -127,9 +127,9 @@ flowchart TB
 
 ```mermaid
 flowchart LR
-    M["pgmon<br/>Statement 화면 t"] -->|"pgtune.py tune 실행"| T["pgtune"]
+    M["pgmon<br/>Statement 화면 t"] -->|"pgplanwise.py tune 실행"| T["pgplanwise"]
     T -->|"JSON (docs/*.md)"| G["모니터링 / 리포트"]
-    I["pgmig 로 이관"] -->|"이관 뒤 점검"| T
+    I["pgmover 로 이관"] -->|"이관 뒤 점검"| T
     P["pg_project 번들<br/>tools/pg_tune/"] --- T
 ```
 

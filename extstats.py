@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgtune
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgplanwise
 """
 extstats.py  —  CREATE STATISTICS 추천
 
@@ -32,7 +32,7 @@ SELECT json_build_object('kind', c.relkind, 'rows', greatest(c.reltuples, 0), 's
   'have', (SELECT coalesce(json_agg(json_build_object('kinds', s.stxkind::text[], 'cols',
              (SELECT json_agg(a.attname) FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attnum = ANY (s.stxkeys::int2[])))), '[]')
            FROM pg_statistic_ext s WHERE s.stxrelid = c.oid))
-FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.oid = to_regclass(:'pgtune_rel');
+FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.oid = to_regclass(:'pgplanwise_rel');
 """
 
 
@@ -69,7 +69,7 @@ def check(dsn: str, rel: str, cols: list, kind: str) -> "dict | None":
     cols = list(dict.fromkeys(cols))[:MAX_COLS]
     if len(cols) < 2:
         return None
-    out = pgexec.run_psql(dsn, INFO_Q, {"pgtune_rel": rel}).strip()
+    out = pgexec.run_psql(dsn, INFO_Q, {"pgplanwise_rel": rel}).strip()
     info = json.loads(out) if out else None
     # 파티션 테이블은 버전에 따라 부모의 확장 통계가 쓰이지 않아 제외
     if not info or info["kind"] != "r" or info["rows"] < 1000:

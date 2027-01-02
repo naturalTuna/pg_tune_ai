@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgtune
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgplanwise
 """실제 PostgreSQL 통합 테스트.
 
-  PGTUNE_TEST_DSN="host=/tmp port=5432 user=postgres dbname=postgres" python3 -m unittest tests.test_integration
-  (없으면 건너뜀. pgtune_it 스키마를 만들고 끝나면 지움. hypopg 가 있으면 verify 테스트도 수행)
+  PGPLANWISE_TEST_DSN="host=/tmp port=5432 user=postgres dbname=postgres" python3 -m unittest tests.test_integration
+  (없으면 건너뜀. pgplanwise_it 스키마를 만들고 끝나면 지움. hypopg 가 있으면 verify 테스트도 수행)
 """
 import os
 import subprocess
@@ -21,21 +21,21 @@ import sqlguard  # noqa: E402
 import tunelog  # noqa: E402
 import verifier  # noqa: E402
 
-DSN = os.environ.get("PGTUNE_TEST_DSN")
+DSN = os.environ.get("PGPLANWISE_TEST_DSN")
 
 
 def q(sql, **v):
     return pgexec.run_psql(DSN, sql, v).strip()
 
 
-@unittest.skipUnless(DSN, "PGTUNE_TEST_DSN 미설정")
+@unittest.skipUnless(DSN, "PGPLANWISE_TEST_DSN 미설정")
 class IntegrationTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         q("""
-DROP SCHEMA IF EXISTS pgtune_it CASCADE;
-CREATE SCHEMA pgtune_it;
-SET search_path = pgtune_it;
+DROP SCHEMA IF EXISTS pgplanwise_it CASCADE;
+CREATE SCHEMA pgplanwise_it;
+SET search_path = pgplanwise_it;
 CREATE TABLE orders (id int PRIMARY KEY, status varchar(10), amt int, "Region" int, note text);
 INSERT INTO orders SELECT g, CASE WHEN g % 100 = 0 THEN 'A' ELSE 'B' END, g % 1000, g % 50, 'n' || g
   FROM generate_series(1, 200000) g;
@@ -52,14 +52,14 @@ ANALYZE orders; ANALYZE victim;
         cls.hypopg = q("SELECT count(*) FROM pg_available_extensions WHERE name='hypopg'") == "1"
         if cls.hypopg:
             q("CREATE EXTENSION IF NOT EXISTS hypopg")
-        cls.dsn = DSN + " options='-c search_path=pgtune_it'"
+        cls.dsn = DSN + " options='-c search_path=pgplanwise_it'"
 
     @classmethod
     def tearDownClass(cls):
-        q("DROP SCHEMA IF EXISTS pgtune_it CASCADE")
+        q("DROP SCHEMA IF EXISTS pgplanwise_it CASCADE")
 
     def victim_count(self):
-        return int(q("SELECT count(*) FROM pgtune_it.victim"))
+        return int(q("SELECT count(*) FROM pgplanwise_it.victim"))
 
     # --- 데이터 보호 -------------------------------------------------------
     def test_analyze_cte_delete_not_committed(self):
@@ -82,7 +82,7 @@ ANALYZE orders; ANALYZE victim;
     def test_index_ddl_injection_blocked(self):
         with self.assertRaises(sqlguard.SqlGuardError):
             verifier.verify_candidate(self.dsn, "SELECT 1",
-                                      "CREATE INDEX ON orders ((1)) $pgtune$); DROP TABLE victim; --")
+                                      "CREATE INDEX ON orders ((1)) $pgplanwise$); DROP TABLE victim; --")
         self.assertEqual(self.victim_count(), 10)
 
     # --- 정확도 -----------------------------------------------------------
@@ -90,7 +90,7 @@ ANALYZE orders; ANALYZE victim;
         root = analyzer.explain_json(self.dsn, "SELECT * FROM orders WHERE status = 'A'", analyze=True)
         res = analyzer.analyze_plan(root, self.dsn)
         ddls = [c["ddl"] for c in res["index_candidates"]]
-        self.assertIn("CREATE INDEX ON pgtune_it.orders (status)", ddls)
+        self.assertIn("CREATE INDEX ON pgplanwise_it.orders (status)", ddls)
         self.assertFalse(any("(text" in d for d in ddls))
         self.assertFalse(any(f["rule"] == "implicit_cast_on_column" for f in res["findings"]))
 
@@ -99,13 +99,13 @@ ANALYZE orders; ANALYZE victim;
                                      analyze=True)
         res = analyzer.analyze_plan(root, self.dsn)
         ddls = [c["ddl"] for c in res["index_candidates"]]
-        self.assertIn('CREATE INDEX ON pgtune_it.orders ("Region", amt)', ddls)
+        self.assertIn('CREATE INDEX ON pgplanwise_it.orders ("Region", amt)', ddls)
 
     def test_hypopg_verify_quoted(self):
         if not self.hypopg:
             self.skipTest("hypopg 없음")
         r = verifier.verify_candidate(self.dsn, 'SELECT * FROM orders WHERE "Region" = 3 AND amt = 7',
-                                      'CREATE INDEX ON pgtune_it.orders ("Region", amt)')
+                                      'CREATE INDEX ON pgplanwise_it.orders ("Region", amt)')
         self.assertTrue(r.adopted_by_planner)
         self.assertGreater(r.improvement_pct, 50)
 
@@ -145,7 +145,7 @@ ANALYZE orders; ANALYZE victim;
         self.assertEqual(pgexec.run_psql(custom, show).split(), ["9s", "5s"])
         os.environ["PGPASSWORD"], old = pw or "", os.environ.get("PGPASSWORD")
         try:
-            for opt, want in (("-c%20search_path%3Dpgtune_it", ["5min", "5s"]),
+            for opt, want in (("-c%20search_path%3Dpgplanwise_it", ["5min", "5s"]),
                               ("-c%20statement_timeout%3D9s", ["9s", "5s"])):
                 self.assertEqual(pgexec.run_psql(uri + "&options=" + opt, show).split(), want)
         finally:
@@ -154,7 +154,7 @@ ANALYZE orders; ANALYZE victim;
                 os.environ["PGPASSWORD"] = old
 
     def test_cli_tune_runs(self):
-        out = subprocess.run([sys.executable, os.path.join(ROOT, "pgtune.py"), "--statement-timeout", "60s",
+        out = subprocess.run([sys.executable, os.path.join(ROOT, "pgplanwise.py"), "--statement-timeout", "60s",
                               "tune", "--dsn", self.dsn, "--sql", "SELECT * FROM orders WHERE status = 'A'",
                               "--no-log", "--no-hint"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8")
         self.assertEqual(out.returncode, 0, out.stderr)

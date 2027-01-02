@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgtune
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgplanwise
 """
 trend.py  —  기간별 비교
 
@@ -24,7 +24,7 @@ import pgexec
 import sqlguard
 import workload
 
-KIND, SCHEMA_VERSION = "pgtune_capture", 1
+KIND, SCHEMA_VERSION = "pgplanwise_capture", 1
 MAX_QUERIES = 2000
 SLOWER, MORE_CALLS = 1.5, 3.0        # 평균 시간 / 시간당 호출이 이 배수를 넘으면 보고
 MIN_MS = 1000.0                      # 구간 합계가 1초도 안 되는 쿼리는 무시
@@ -44,8 +44,8 @@ def capture(dsn: str, db: "str | None" = None) -> dict:
 SELECT coalesce(json_agg(t), '[]') FROM (
   SELECT queryid::text AS queryid, min(query) AS query, sum(calls)::bigint AS calls, sum(total_exec_time)::float8 AS ms, sum(rows)::bigint AS rows,
          sum(shared_blks_hit + shared_blks_read)::bigint AS blocks, sum(temp_blks_written)::bigint AS temp
-  FROM {view} s JOIN pg_database d ON d.oid = s.dbid WHERE d.datname = :'pgtune_db' AND queryid IS NOT NULL
-  GROUP BY queryid ORDER BY 4 DESC LIMIT {MAX_QUERIES}) t;""", {"pgtune_db": target}))
+  FROM {view} s JOIN pg_database d ON d.oid = s.dbid WHERE d.datname = :'pgplanwise_db' AND queryid IS NOT NULL
+  GROUP BY queryid ORDER BY 4 DESC LIMIT {MAX_QUERIES}) t;""", {"pgplanwise_db": target}))
     try:
         since = pgexec.run_psql(dsn, f"SELECT stats_reset FROM {view}_info;").strip() or None
     except RuntimeError:
@@ -82,8 +82,8 @@ def save(data: dict, directory: str) -> str:
 def load(path: str) -> dict:
     with open(path, encoding="utf-8") as f:
         d = json.load(f)
-    if not isinstance(d, dict) or d.get("kind") != KIND:
-        raise ValueError(lang.t(f"{path}: pgtune capture 파일이 아님", f"{path}: not a pgtune capture file"))
+    if not isinstance(d, dict) or d.get("kind") not in (KIND, "pgtune_capture"):
+        raise ValueError(lang.t(f"{path}: pgplanwise capture 파일이 아님", f"{path}: not a pgplanwise capture file"))
     if d.get("schema_version") != SCHEMA_VERSION:
         raise ValueError(lang.t(f"{path}: 형식 버전 {d.get('schema_version')} 은 지원하지 않음", f"{path}: unsupported format version {d.get('schema_version')}"))
     return d

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgtune
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgplanwise
 """
 lang.py  —  화면 언어 (ko / en) 와 UTF-8 이 아닌 환경 처리
 
-  언어 결정 순서: --lang → PGTUNE_LANG → 로케일이 UTF-8 이면 ko, 아니면 en
+  언어 결정 순서: --lang → PGPLANWISE_LANG → 로케일이 UTF-8 이면 ko, 아니면 en
   지금은 오류 / 안내 / --help 만 두 언어. 리포트 본문은 한국어.
 
   로케일이 UTF-8 이 아니면 Python 을 UTF-8 모드(3.6 은 C.UTF-8 로케일)로 다시 실행한다. 그대로 두면 한글 출력에서
@@ -19,6 +19,10 @@ import re
 import sys
 
 LANGS = ("ko", "en")
+# 옛 이름(pgtune)의 환경변수도 받음. 둘 다 있으면 새 이름이 우선
+for _k in ("LANG", "RULES", "STATEMENT_TIMEOUT", "LOCK_TIMEOUT"):
+    if "PGTUNE_" + _k in os.environ:
+        os.environ.setdefault("PGPLANWISE_" + _k, os.environ["PGTUNE_" + _k])
 current = "ko"
 
 
@@ -36,7 +40,7 @@ def charset(env) -> str:
 
 
 def detect(env) -> str:
-    want = (env.get("PGTUNE_LANG") or "").lower()
+    want = (env.get("PGPLANWISE_LANG") or "").lower()
     if want in LANGS:
         return want
     return "ko" if charset(env).replace("-", "") == "utf8" else "en"
@@ -62,11 +66,11 @@ def take_option(argv: list) -> tuple:
 def utf8_mode() -> None:
     """로케일이 UTF-8 이 아니면 UTF-8 로 다시 실행 (한 번만)."""
     enc = locale.getpreferredencoding(False).lower().replace("-", "").replace("_", "")
-    if enc == "utf8" or getattr(sys.flags, "utf8_mode", 0) or os.environ.get("_PGTUNE_REEXEC"):
+    if enc == "utf8" or getattr(sys.flags, "utf8_mode", 0) or os.environ.get("_PGPLANWISE_REEXEC"):
         return
-    env = dict(os.environ, PYTHONUTF8="1", _PGTUNE_REEXEC="1")
+    env = dict(os.environ, PYTHONUTF8="1", _PGPLANWISE_REEXEC="1")
     if sys.version_info < (3, 7):           # UTF-8 모드가 없으므로 로케일을 바꾼다. 화면 언어는 원래 로케일로 정해 둠
-        env.update(PGTUNE_LANG=detect(os.environ), LC_ALL="C.UTF-8")
+        env.update(PGPLANWISE_LANG=detect(os.environ), LC_ALL="C.UTF-8")
     sys.stdout.flush()
     sys.stderr.flush()
     os.execve(sys.executable, [sys.executable] + sys.argv, env)

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgtune
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgplanwise
 """
 index_check.py  —  인덱스 상태 점검 (카탈로그 기반)
 
@@ -23,7 +23,7 @@ index_check.py  —  인덱스 상태 점검 (카탈로그 기반)
   ⚠ "삭제하라"가 아니라 "검토 대상"으로 제시. idx_scan=0 은 통계 리셋·가끔쓰는
      인덱스일 수 있으므로 stats_since(통계 수집 시작 시점)를 함께 보여준다.
 
-사용: pgtune.py index-check
+사용: pgplanwise.py index-check
 """
 
 import json

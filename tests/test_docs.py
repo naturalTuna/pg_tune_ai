@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgtune
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgplanwise
 """문서가 프로그램과 맞는지.  docs/ai-guide.md 의 명령 표 다시 만들기: python3 tests/test_docs.py --write"""
 import glob
 import os
@@ -10,7 +10,7 @@ import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-import pgtune  # noqa: E402
+import pgplanwise  # noqa: E402
 
 AI = os.path.join(ROOT, "docs", "ai-guide.md")
 START, END = "<!-- commands:start -->\n", "<!-- commands:end -->"
@@ -22,7 +22,7 @@ def read(path):
 
 
 def parsers():
-    p = pgtune.build_parser()
+    p = pgplanwise.build_parser()
     sub = p._subparsers._group_actions[0]
     return p, sub.choices, {a.dest: a.help for a in sub._choices_actions}
 
@@ -53,7 +53,7 @@ class DocsTest(unittest.TestCase):
         self.assertEqual(s[s.index(START) + len(START):s.index(END)], commands(), "python3 tests/test_docs.py --write")
 
     def test_ai_guide_version(self):
-        self.assertIn(f"pgtune {pgtune.VERSION}", read(AI))
+        self.assertIn(f"pgplanwise {pgplanwise.VERSION}", read(AI))
 
     def test_links(self):
         """문서 안의 상대 링크와 제목 링크가 실제로 있는지."""
@@ -71,12 +71,12 @@ class DocsTest(unittest.TestCase):
                     self.assertIn(frag, anchors(read(target)), f"{path}: {link}")
 
     def test_examples_use_real_options(self):
-        """문서의 pgtune.py 예시가 실제로 있는 명령과 옵션만 쓰는지."""
+        """문서의 pgplanwise.py 예시가 실제로 있는 명령과 옵션만 쓰는지."""
         p, choices, _ = parsers()
         top = {o for a in p._actions for o in a.option_strings}
         for path in [os.path.join(ROOT, "README.md")] + glob.glob(os.path.join(ROOT, "docs", "*.md")):
             text = read(path).replace("\\\n", " ")
-            for line in re.findall(r"^(?:[\d* ]+)?python3 (?:/opt/pgtune/)?pgtune\.py (.+)$", text, re.M):
+            for line in re.findall(r"^(?:[\d* ]+)?python3 (?:/opt/pgplanwise/)?pgplanwise\.py (.+)$", text, re.M):
                 line = re.sub(r'"[^"]*"|\'[^\']*\'', "X", line.split(" #")[0])
                 words = line.split()
                 cmd = next((w for w in words if w in choices), None)

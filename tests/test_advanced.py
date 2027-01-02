@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgtune
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgplanwise
 """BRIN 대안 / GIN·GiST·LIKE 인덱스 / 파티셔닝."""
 import json
 import os
@@ -15,7 +15,7 @@ import pgexec  # noqa: E402
 import planlog  # noqa: E402
 import workload  # noqa: E402
 
-DSN, DB = os.environ.get("PGTUNE_TEST_DSN"), "pgtune_ad"
+DSN, DB = os.environ.get("PGPLANWISE_TEST_DSN"), "pgplanwise_ad"
 COLS = {"msg": {"type": "text"}, "v": {"type": "character varying"}, "doc": {"type": "jsonb"}, "tags": {"type": "text[]"},
         "tsv": {"type": "tsvector"}, "span": {"type": "int4range"}, "n": {"type": "integer"}, "Odd": {"type": "text"}}
 
@@ -63,7 +63,7 @@ QUERIES = ["SELECT id FROM ev WHERE msg LIKE '%abcd%'", "SELECT id FROM ev WHERE
            "DELETE FROM ev WHERE at < '2026-01-01 00:10'"]
 
 
-@unittest.skipUnless(DSN, "PGTUNE_TEST_DSN 미설정")
+@unittest.skipUnless(DSN, "PGPLANWISE_TEST_DSN 미설정")
 class AdvancedIntegrationTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

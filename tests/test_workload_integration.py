@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgtune
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgplanwise
 """workload 통합 테스트 (기준 PG 18, 지원 13 ~ 19).
 
-  PGTUNE_TEST_DSN 필요. 대상 서버는 shared_preload_libraries 에 pg_stat_statements 가 있어야 함.
-  pgtune_wl DB 를 만들고 끝나면 지운다.
+  PGPLANWISE_TEST_DSN 필요. 대상 서버는 shared_preload_libraries 에 pg_stat_statements 가 있어야 함.
+  pgplanwise_wl DB 를 만들고 끝나면 지운다.
   버전별로 결과가 다른 것(skip scan, IN 목록)은 버전별로 나눠 검사한다.
 """
 import json
@@ -18,8 +18,8 @@ sys.path.insert(0, ROOT)
 import pgexec  # noqa: E402
 import workload  # noqa: E402
 
-DSN = os.environ.get("PGTUNE_TEST_DSN")
-DB = "pgtune_wl"
+DSN = os.environ.get("PGPLANWISE_TEST_DSN")
+DB = "pgplanwise_wl"
 
 SETUP = """
 CREATE SCHEMA app; CREATE SCHEMA ext;
@@ -89,7 +89,7 @@ WORK = [
 ]
 
 
-@unittest.skipUnless(DSN, "PGTUNE_TEST_DSN 미설정")
+@unittest.skipUnless(DSN, "PGPLANWISE_TEST_DSN 미설정")
 class WorkloadTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -205,21 +205,21 @@ class WorkloadTest(unittest.TestCase):
         self.assertEqual(seen[0].strip().splitlines()[-1], "7s")
 
     def test_low_privilege_message(self):
-        pgexec.run_psql(self.dsn, "DROP ROLE IF EXISTS pgtune_low;")
-        pgexec.run_psql(self.dsn, "CREATE ROLE pgtune_low LOGIN PASSWORD 'low-only';"
-                                  "GRANT USAGE ON SCHEMA ext TO pgtune_low;")
+        pgexec.run_psql(self.dsn, "DROP ROLE IF EXISTS pgplanwise_low;")
+        pgexec.run_psql(self.dsn, "CREATE ROLE pgplanwise_low LOGIN PASSWORD 'low-only';"
+                                  "GRANT USAGE ON SCHEMA ext TO pgplanwise_low;")
         try:
             clean, _ = workload.sqlguard.split_password(self.dsn)
-            low = clean + " user=pgtune_low password=low-only"
+            low = clean + " user=pgplanwise_low password=low-only"
             with self.assertRaises(RuntimeError) as cm:
                 workload.run(low, min_calls=1)
             self.assertIn("pg_read_all_stats", str(cm.exception))
         finally:
-            pgexec.run_psql(self.dsn, "DROP OWNED BY pgtune_low; DROP ROLE pgtune_low;")
+            pgexec.run_psql(self.dsn, "DROP OWNED BY pgplanwise_low; DROP ROLE pgplanwise_low;")
 
     def test_cli(self):
         for fmt in ("text", "json"):
-            out = subprocess.run([sys.executable, os.path.join(ROOT, "pgtune.py"), "workload", "--dsn", self.dsn,
+            out = subprocess.run([sys.executable, os.path.join(ROOT, "pgplanwise.py"), "workload", "--dsn", self.dsn,
                                   "--min-calls", "2", "--no-log", "--format", fmt], stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8")
             self.assertEqual(out.returncode, 0, out.stderr)
             self.assertIn("추천 인덱스" if fmt == "text" else '"schema_version": 1', out.stdout)

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgtune
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgplanwise
 """
 applyscript.py  —  workload 결과를 적용용 / 되돌리기용 SQL 파일로
 
@@ -36,12 +36,12 @@ def build(r: dict, pick: "list | None" = None, with_cleanup: bool = False) -> tu
     if pick and set(pick) - known:
         raise ValueError(lang.t(f"없는 추천 번호: {', '.join(map(str, sorted(set(pick) - known)))}", f"no such recommendation: {', '.join(map(str, sorted(set(pick) - known)))}"))
     chosen = [x for x in r["indexes"] if not pick or x["priority"] in pick]
-    head = [f"-- pgtune workload {r['generated_at']} / {r['database']} (PostgreSQL {r['server_version']})"]
+    head = [f"-- pgplanwise workload {r['generated_at']} / {r['database']} (PostgreSQL {r['server_version']})"]
     up = head + ["-- 적용 스크립트. 내용을 검토한 뒤 실행:  psql -d " + r["database"] + " -f <이 파일>",
                  "-- CREATE INDEX CONCURRENTLY 는 트랜잭션 안에서 실행할 수 없음 (psql -1 사용 금지)", "",
                  "\\set ON_ERROR_STOP on", "\\timing on", "SET statement_timeout = 0;",
                  "-- CONCURRENTLY 는 먼저 시작한 트랜잭션이 끝나기를 기다린다. 다른 쿼리를 막지 않으므로 시간제한을 두지 않는다",
-                 "-- (시간제한으로 끊기면 INVALID 인덱스가 남음). 오래 안 끝나면 pgtune.py health 로 긴 트랜잭션을 확인",
+                 "-- (시간제한으로 끊기면 INVALID 인덱스가 남음). 오래 안 끝나면 pgplanwise.py health 로 긴 트랜잭션을 확인",
                  "SET lock_timeout = 0;", ""]
     down = head + ["-- 되돌리기 스크립트", "", "\\set ON_ERROR_STOP on", "SET statement_timeout = 0;", "SET lock_timeout = 0;", ""]
     names = []

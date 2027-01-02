@@ -1,6 +1,15 @@
 # 변경 이력
 
-버전은 `setup.py` 와 `manifest.json` 의 `version`, git 태그 `vX.Y.Z`, 릴리스 파일 `pgtune-X.Y.Z.tar.gz` 가 모두 같습니다.
+버전은 `setup.py` 와 `manifest.json` 의 `version`, git 태그 `vX.Y.Z`, 릴리스 파일 `pgplanwise-X.Y.Z.tar.gz` 가 모두 같습니다.
+1.6.0 까지의 이름은 pgtune 입니다.
+
+## [1.7.0] - 2027-01-02
+
+- **이름을 pgtune 에서 pgplanwise 로 변경**. 웹의 설정값 계산 도구 PGTune 과 헷갈리지 않게 하기 위한 것으로, 진단 기능은 1.6.0 과 같음
+- 실행: `python3 pgplanwise.py <명령>`. 환경변수는 `PGPLANWISE_*`, 로그 폴더는 `pgplanwise_log/`
+- **옛 이름도 계속 동작**: `pgtune.py` 로 실행 (이때 로그는 예전처럼 `pgtune_log/`), `PGTUNE_*` 환경변수, 예전에 만든 snapshot / capture 파일
+- JSON 변경: snapshot / capture 파일의 `kind` 가 `pgplanwise_snapshot` / `pgplanwise_capture`. 나머지는 같음
+- `pip3 install .` 로 설치했으면 `pip3 uninstall pgtune` 후 다시 설치
 
 ## [1.6.0] - 2027-01-02
 

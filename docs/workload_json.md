@@ -1,6 +1,6 @@
 # workload JSON 형식 (schema_version 1)
 
-`pgtune.py workload --format json` 의 표준 출력입니다. pgmon 저장소에 쌓거나 Grafana 에서 읽을 때 이 문서를 기준으로 합니다.
+`pgplanwise.py workload --format json` 의 표준 출력입니다. pgmon 저장소에 쌓거나 Grafana 에서 읽을 때 이 문서를 기준으로 합니다.
 
 - 필드 **추가**는 `schema_version` 을 올리지 않습니다. 모르는 필드는 무시하세요.
 - 필드 삭제 / 이름·의미 변경은 `schema_version` 을 올립니다.

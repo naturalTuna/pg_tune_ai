@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgtune
-"""HA 노드 합산 / 확장 통계 / 값 쏠림 계산. 실제 스탠바이 테스트는 PGTUNE_TEST_DSN + PGTUNE_TEST_STANDBY 필요."""
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgplanwise
+"""HA 노드 합산 / 확장 통계 / 값 쏠림 계산. 실제 스탠바이 테스트는 PGPLANWISE_TEST_DSN + PGPLANWISE_TEST_STANDBY 필요."""
 import os
 import sys
 import time
@@ -14,7 +14,7 @@ import nodes  # noqa: E402
 import pgexec  # noqa: E402
 import workload  # noqa: E402
 
-DSN, STANDBY = os.environ.get("PGTUNE_TEST_DSN"), os.environ.get("PGTUNE_TEST_STANDBY")
+DSN, STANDBY = os.environ.get("PGPLANWISE_TEST_DSN"), os.environ.get("PGPLANWISE_TEST_STANDBY")
 
 
 def fake(node, standby=True, scans=None, replicas=0, sysid="1", started=None):
@@ -88,16 +88,16 @@ class ValuesTest(unittest.TestCase):
         self.assertEqual(extstats.wanted(agg, 50000, 2000), [])
 
 
-@unittest.skipUnless(DSN and STANDBY, "PGTUNE_TEST_STANDBY 미설정")
+@unittest.skipUnless(DSN and STANDBY, "PGPLANWISE_TEST_STANDBY 미설정")
 class StandbyTest(unittest.TestCase):
     def test_index_used_only_on_standby(self):
-        pgexec.run_psql(DSN, "DROP SCHEMA IF EXISTS pgtune_ha CASCADE; CREATE SCHEMA pgtune_ha;"
-                             "CREATE TABLE pgtune_ha.t AS SELECT g AS a, g AS b FROM generate_series(1, 5000) g;"
-                             "CREATE INDEX t_read ON pgtune_ha.t (a); CREATE INDEX t_none ON pgtune_ha.t (b);")
+        pgexec.run_psql(DSN, "DROP SCHEMA IF EXISTS pgplanwise_ha CASCADE; CREATE SCHEMA pgplanwise_ha;"
+                             "CREATE TABLE pgplanwise_ha.t AS SELECT g AS a, g AS b FROM generate_series(1, 5000) g;"
+                             "CREATE INDEX t_read ON pgplanwise_ha.t (a); CREATE INDEX t_none ON pgplanwise_ha.t (b);")
         try:
             for _ in range(50):
                 try:
-                    pgexec.run_psql(STANDBY, "SET enable_seqscan = off; SELECT a FROM pgtune_ha.t WHERE a = 5;")
+                    pgexec.run_psql(STANDBY, "SET enable_seqscan = off; SELECT a FROM pgplanwise_ha.t WHERE a = 5;")
                     break
                 except RuntimeError:
                     time.sleep(0.2)                # 복제 지연
@@ -117,7 +117,7 @@ class StandbyTest(unittest.TestCase):
             self.assertEqual(set(both), {"t_none"})
             self.assertEqual(both["t_none"].evidence["nodes_missing"], 0)
         finally:
-            pgexec.run_psql(DSN, "DROP SCHEMA pgtune_ha CASCADE;")
+            pgexec.run_psql(DSN, "DROP SCHEMA pgplanwise_ha CASCADE;")
 
 
 if __name__ == "__main__":

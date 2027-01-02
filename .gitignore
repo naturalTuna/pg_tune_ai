@@ -1,5 +1,6 @@
 __pycache__/
 *.pyc
+pgplanwise_log/
 pgtune_log/
 *.egg-info/
 build/

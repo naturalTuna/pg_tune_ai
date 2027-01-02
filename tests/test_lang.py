@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgtune
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgplanwise
 """화면 언어와 UTF-8 이 아닌 환경."""
 import json
 import os
@@ -13,18 +13,18 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 import lang  # noqa: E402
-import pgtune  # noqa: E402
+import pgplanwise  # noqa: E402
 
-DSN = os.environ.get("PGTUNE_TEST_DSN")
+DSN = os.environ.get("PGPLANWISE_TEST_DSN")
 KO = re.compile("[가-힣]")
 DEAD = "host=127.0.0.1 port=1 dbname=x user=y connect_timeout=2"
 
 
 def run(*args, **env):
     e = {k: v for k, v in os.environ.items()
-         if k not in ("LANG", "LC_ALL", "LC_CTYPE", "PGTUNE_LANG", "PYTHONUTF8", "PYTHONIOENCODING")}
+         if k not in ("LANG", "LC_ALL", "LC_CTYPE", "PGPLANWISE_LANG", "PYTHONUTF8", "PYTHONIOENCODING")}
     e.update(env)
-    return subprocess.run([sys.executable, os.path.join(ROOT, "pgtune.py")] + [a.encode("utf-8") for a in args], env=e,
+    return subprocess.run([sys.executable, os.path.join(ROOT, "pgplanwise.py")] + [a.encode("utf-8") for a in args], env=e,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
 
@@ -33,7 +33,7 @@ class LangTest(unittest.TestCase):
         for env, want in (({"LANG": "ko_KR.UTF-8"}, "ko"), ({"LANG": "en_US.utf8"}, "ko"), ({}, "en"), ({"LANG": "C"}, "en"),
                           ({"LANG": "ko_KR.UTF-8", "LC_ALL": "C"}, "en"), ({"LANG": "ko_KR.eucKR"}, "en"),
                           ({"LANG": "C", "LC_CTYPE": "C.UTF-8"}, "en"), ({"LANG": "C.UTF-8"}, "ko"),
-                          ({"LANG": "C", "PGTUNE_LANG": "ko"}, "ko"), ({"LANG": "ko_KR.UTF-8", "PGTUNE_LANG": "en"}, "en")):
+                          ({"LANG": "C", "PGPLANWISE_LANG": "ko"}, "ko"), ({"LANG": "ko_KR.UTF-8", "PGPLANWISE_LANG": "en"}, "en")):
             self.assertEqual(lang.detect(env), want, env)
 
     def test_option_anywhere(self):
@@ -45,9 +45,9 @@ class LangTest(unittest.TestCase):
     def test_help_has_no_korean_in_english(self):
         try:
             lang.current = "en"
-            p = pgtune.build_parser()
+            p = pgplanwise.build_parser()
             subs = p._subparsers._group_actions[0]
-            for name, text in [("pgtune", p.format_help())] + [(n, s.format_help()) for n, s in subs.choices.items()]:
+            for name, text in [("pgplanwise", p.format_help())] + [(n, s.format_help()) for n, s in subs.choices.items()]:
                 left = [x for x in text.splitlines() if KO.search(x)]
                 self.assertEqual([x for x in left if "성능 점검 리포트" not in x], [], name)
         finally:
@@ -110,7 +110,7 @@ class LangTest(unittest.TestCase):
         self.assertIn("주문", json.dumps(json.loads(r.stdout.decode("utf-8")), ensure_ascii=False))
 
 
-@unittest.skipUnless(DSN, "PGTUNE_TEST_DSN 없음")
+@unittest.skipUnless(DSN, "PGPLANWISE_TEST_DSN 없음")
 class KoreanSqlTest(unittest.TestCase):
     def test_korean_sql_in_any_locale(self):
         """명령줄의 한글 SQL 이 로케일과 상관없이 그대로 전달됨."""

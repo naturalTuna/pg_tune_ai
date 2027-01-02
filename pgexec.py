@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgtune
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgplanwise
 """
 pgexec.py  —  psql 실행 공통부
 
@@ -10,7 +10,7 @@ pgexec.py  —  psql 실행 공통부
   - 값은 psql 변수(-v name=value)로 넘기고 스크립트에서 :'name' 으로 받는다
     → 문자열을 SQL 에 직접 이어붙이지 않음 (SQL 삽입 방지)
 
-  설정: PGTUNE_STATEMENT_TIMEOUT (기본 5min), PGTUNE_LOCK_TIMEOUT (기본 5s)
+  설정: PGPLANWISE_STATEMENT_TIMEOUT (기본 5min), PGPLANWISE_LOCK_TIMEOUT (기본 5s)
         set_timeouts() 로 CLI 에서 변경
 """
 
@@ -22,8 +22,8 @@ from urllib.parse import unquote
 import lang
 import sqlguard
 
-STATEMENT_TIMEOUT = os.environ.get("PGTUNE_STATEMENT_TIMEOUT", "5min")
-LOCK_TIMEOUT = os.environ.get("PGTUNE_LOCK_TIMEOUT", "5s")
+STATEMENT_TIMEOUT = os.environ.get("PGPLANWISE_STATEMENT_TIMEOUT", "5min")
+LOCK_TIMEOUT = os.environ.get("PGPLANWISE_LOCK_TIMEOUT", "5s")
 
 
 def set_timeouts(statement: "str | None" = None, lock: "str | None" = None) -> None:

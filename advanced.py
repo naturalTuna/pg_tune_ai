@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgtune
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgplanwise
 """
 advanced.py  —  B-tree 로 풀기 어려운 경우: BRIN 대안, GIN / GiST / LIKE 용 인덱스, 파티셔닝
 
@@ -198,7 +198,7 @@ def fetch_deletes(dsn: str, db: str) -> list:
 SELECT coalesce(json_agg(t), '[]') FROM (
   SELECT min(query) AS query, sum(rows)::bigint AS rows, sum(total_exec_time)::float8 AS ms
   FROM {sqlguard.quote_ident(sch)}.pg_stat_statements s JOIN pg_database d ON d.oid = s.dbid
-  WHERE d.datname = :'pgtune_db' AND query ~* '^\\s*delete\\M' GROUP BY queryid ORDER BY 2 DESC LIMIT 500) t;""", {"pgtune_db": db}))
+  WHERE d.datname = :'pgplanwise_db' AND query ~* '^\\s*delete\\M' GROUP BY queryid ORDER BY 2 DESC LIMIT 500) t;""", {"pgplanwise_db": db}))
     out = []
     for r in rows:
         try:
@@ -241,8 +241,8 @@ def partition_candidates(dsn: str, queries: list, tables: dict, deletes: list) -
         q = sqlguard.quote_ident(best["col"])
         span = pgexec.run_psql(dsn, """
 SELECT extract(epoch FROM max(v) - min(v)) / 86400 FROM pg_stats s, unnest(s.histogram_bounds::text::timestamptz[]) v
-WHERE format('%I.%I', s.schemaname, s.tablename) = :'pgtune_rel' AND s.attname = :'pgtune_col' AND NOT s.inherited;""",
-                               {"pgtune_rel": rel, "pgtune_col": best["col"]}).strip()
+WHERE format('%I.%I', s.schemaname, s.tablename) = :'pgplanwise_rel' AND s.attname = :'pgplanwise_col' AND NOT s.inherited;""",
+                               {"pgplanwise_rel": rel, "pgplanwise_col": best["col"]}).strip()
         days = float(span or 0)
         if days < PARTITION_MIN_DAYS:
             continue

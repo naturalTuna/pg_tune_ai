@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgtune
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgplanwise
 """
 htmlreport.py  —  JSON 결과를 제출용 HTML 파일 하나로
 
@@ -350,7 +350,7 @@ def render(docs: list, title: str, author: str = "") -> str:
             "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
             f"<title>{e(title)}</title>\n<style>{CSS}</style>\n</head>\n<body>\n<main>\n"
             f"<header>{tag('h1', title)}{tag('p', by + datetime.now().strftime('%Y-%m-%d'), 'meta')}</header>\n"
-            + join(*body) + "\n<footer>pgtune 으로 만든 리포트입니다. pgtune 은 추천만 하고 SQL 을 실행하지 않습니다. 적용 전 검증 환경에서 확인하시기 바랍니다.</footer>"
+            + join(*body) + "\n<footer>pgplanwise 로 만든 리포트입니다. pgplanwise 는 추천만 하고 SQL 을 실행하지 않습니다. 적용 전 검증 환경에서 확인하시기 바랍니다.</footer>"
             "\n</main>\n</body>\n</html>\n")
 
 

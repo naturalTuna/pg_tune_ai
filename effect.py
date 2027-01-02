@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgtune
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgplanwise
 """
 effect.py  —  추천을 적용하기 전과 후의 실제 실행시간 비교
 
-  1) 적용 직전  pgtune.py workload --format json --no-log > before.json
+  1) 적용 직전  pgplanwise.py workload --format json --no-log > before.json
   2) 인덱스 등을 적용하고 평소처럼 운영
-  3) 적용 후    pgtune.py effect --before before.json --dsn ...
+  3) 적용 후    pgplanwise.py effect --before before.json --dsn ...
 
   pg_stat_statements 는 누적값이라, 지금 값에서 before.json 의 값을 빼면 그 뒤에 실행된 것만 남는다.
   쿼리를 실행하지 않고, 추정 cost 가 아니라 실제로 걸린 시간을 비교한다.
@@ -46,8 +46,8 @@ SELECT coalesce(json_agg(t), '[]') FROM (
   SELECT s.queryid::text AS queryid, sum(calls)::bigint AS calls, sum(total_exec_time)::float8 AS total_ms,
          sum(shared_blks_hit + shared_blks_read)::bigint AS blocks
   FROM {view} s JOIN pg_database d ON d.oid = s.dbid
-  WHERE d.datname = :'pgtune_db' AND s.queryid::text IN (SELECT json_array_elements_text(:'pgtune_ids'::json))
-  GROUP BY s.queryid) t;""", {"pgtune_db": db, "pgtune_ids": json.dumps(ids)}))
+  WHERE d.datname = :'pgplanwise_db' AND s.queryid::text IN (SELECT json_array_elements_text(:'pgplanwise_ids'::json))
+  GROUP BY s.queryid) t;""", {"pgplanwise_db": db, "pgplanwise_ids": json.dumps(ids)}))
     try:
         since = pgexec.run_psql(dsn, f"SELECT stats_reset FROM {view}_info;").strip() or None
     except RuntimeError:

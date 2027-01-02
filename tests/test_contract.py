@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgtune
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgplanwise
 """1.x 에서 바뀌면 안 되는 것 (docs/compat.md). 여기 적힌 항목을 지워야 통과한다면 2.0 이 필요하다는 뜻."""
 import ast
 import glob
@@ -16,9 +16,9 @@ from contextlib import redirect_stderr
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 import pgexec  # noqa: E402
-import pgtune  # noqa: E402
+import pgplanwise  # noqa: E402
 
-DSN = os.environ.get("PGTUNE_TEST_DSN")
+DSN = os.environ.get("PGPLANWISE_TEST_DSN")
 
 OPTIONS = {
     "tune": "--dsn --sql --format --analyze --no-analyze --no-hint --no-hypo --no-stats --no-log",
@@ -59,15 +59,15 @@ def read(name):
 
 class ContractTest(unittest.TestCase):
     def test_commands_and_options_kept(self):
-        subs = pgtune.build_parser()._subparsers._group_actions[0].choices
+        subs = pgplanwise.build_parser()._subparsers._group_actions[0].choices
         for cmd, opts in OPTIONS.items():
             have = {o for a in subs[cmd]._actions for o in a.option_strings}
             self.assertEqual(set(opts.split()) - have, set(), cmd)
 
     def test_versions_match(self):
-        self.assertIn(f'version="{pgtune.VERSION}"', read("setup.py"))
-        self.assertEqual(json.loads(read("manifest.json"))["version"], pgtune.VERSION)
-        self.assertIn(f"## [{pgtune.VERSION}] - ", read("CHANGELOG.md"))
+        self.assertIn(f'version="{pgplanwise.VERSION}"', read("setup.py"))
+        self.assertEqual(json.loads(read("manifest.json"))["version"], pgplanwise.VERSION)
+        self.assertIn(f"## [{pgplanwise.VERSION}] - ", read("CHANGELOG.md"))
 
     def test_all_modules_packaged(self):
         """설치(pip) 했을 때 빠지는 모듈이 없어야 함."""
@@ -85,21 +85,21 @@ class ContractTest(unittest.TestCase):
 
     def test_usage_error_is_2(self):
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as cm:
-            pgtune.build_parser().parse_args(["workload"])
+            pgplanwise.build_parser().parse_args(["workload"])
         self.assertEqual(cm.exception.code, 2)
 
-    @unittest.skipUnless(DSN, "PGTUNE_TEST_DSN 미설정")
+    @unittest.skipUnless(DSN, "PGPLANWISE_TEST_DSN 미설정")
     def test_json(self):
-        pgexec.run_psql(DSN, "DROP SCHEMA IF EXISTS pgtune_ct CASCADE; CREATE SCHEMA pgtune_ct;"
-                             "CREATE TABLE pgtune_ct.t AS SELECT g AS a, g AS b FROM generate_series(1, 20000) g;"
-                             "CREATE EXTENSION IF NOT EXISTS hypopg; ANALYZE pgtune_ct.t;")
-        sql = ["--sql", "SELECT * FROM pgtune_ct.t WHERE a = 5"]
+        pgexec.run_psql(DSN, "DROP SCHEMA IF EXISTS pgplanwise_ct CASCADE; CREATE SCHEMA pgplanwise_ct;"
+                             "CREATE TABLE pgplanwise_ct.t AS SELECT g AS a, g AS b FROM generate_series(1, 20000) g;"
+                             "CREATE EXTENSION IF NOT EXISTS hypopg; ANALYZE pgplanwise_ct.t;")
+        sql = ["--sql", "SELECT * FROM pgplanwise_ct.t WHERE a = 5"]
         args = {"tune": sql + ["--no-log"], "analyze": sql, "stats": sql, "index-check": [], "health": ["--no-log"],
-                "verify": sql + ["--index", "CREATE INDEX ON pgtune_ct.t (a)"]}
+                "verify": sql + ["--index", "CREATE INDEX ON pgplanwise_ct.t (a)"]}
         doc = read("docs/json.md")
         try:
             for cmd, extra in args.items():
-                out = subprocess.run([sys.executable, os.path.join(ROOT, "pgtune.py"), cmd, "--dsn", DSN,
+                out = subprocess.run([sys.executable, os.path.join(ROOT, "pgplanwise.py"), cmd, "--dsn", DSN,
                                       "--format", "json"] + extra, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8")
                 self.assertEqual(out.returncode, 0, out.stderr)
                 r = json.loads(out.stdout)                       # stdout 에는 JSON 만
@@ -108,11 +108,11 @@ class ContractTest(unittest.TestCase):
                 self.assertEqual(set(FIELDS[cmd].split()) - set(r), set(), cmd)
                 self.assertEqual([k for k in r if f"`{k}`" not in doc], [], cmd)
         finally:
-            pgexec.run_psql(DSN, "DROP SCHEMA pgtune_ct CASCADE;")
+            pgexec.run_psql(DSN, "DROP SCHEMA pgplanwise_ct CASCADE;")
 
-    @unittest.skipUnless(DSN, "PGTUNE_TEST_DSN 미설정")
+    @unittest.skipUnless(DSN, "PGPLANWISE_TEST_DSN 미설정")
     def test_failure_is_1_and_stdout_empty(self):
-        out = subprocess.run([sys.executable, os.path.join(ROOT, "pgtune.py"), "analyze", "--dsn", DSN, "--format", "json",
+        out = subprocess.run([sys.executable, os.path.join(ROOT, "pgplanwise.py"), "analyze", "--dsn", DSN, "--format", "json",
                               "--sql", "SELECT * FROM no_such_table"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8")
         self.assertEqual((out.returncode, out.stdout), (1, ""))
         self.assertIn("no_such_table", out.stderr)
