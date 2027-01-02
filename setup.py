@@ -6,7 +6,7 @@ setup(
     name="pgtune",
     version="1.6.0",
     description="규칙엔진 기반 PostgreSQL 쿼리 튜닝 도구",
-    python_requires=">=3.7",
+    python_requires=">=3.6",
     author="naturalTuna",
     url="https://github.com/naturalTuna/pgtune",
     license="MIT",
@@ -16,7 +16,7 @@ setup(
                 "hint_verifier", "stats_check", "pgexec", "sqlguard", "workload", "upgrade",
                 "nodes", "extstats", "planlog", "effect", "htmlreport",
                 "health", "advanced", "advice", "rules",
-                "rewrite", "trend", "applyscript", "lang"],
+                "rewrite", "trend", "applyscript", "lang", "compat"],
     packages=[],
     entry_points={
         "console_scripts": [

@@ -92,6 +92,7 @@ flowchart TB
 | `applyscript.py`, `htmlreport.py` | 적용 스크립트, HTML 리포트 |
 | `rules.py` | 규칙 파일(JSON) 읽기와 검사 |
 | `lang.py`, `tunelog.py` | 화면 언어, 로그 파일 |
+| `compat.py` | Python 3.6 에 없는 기능 채우기 |
 
 모듈은 내부용입니다. 다른 프로그램에서는 명령줄과 JSON 으로만 연결하세요 ([compat.md](compat.md)).
 

@@ -10,12 +10,11 @@
 
 | | |
 |---|---|
-| 실행 서버 | Linux, Python **3.7 이상**, `psql`. DB 서버가 아니어도 됨 (DB 에 접속만 되면 됨) |
+| 실행 서버 | Linux, Python **3.6 이상** (RHEL / Rocky 8, 9 의 기본 `python3` 로 됨), `psql`. DB 서버가 아니어도 됨 (DB 에 접속만 되면 됨) |
 | 대상 DB | PostgreSQL 13 ~ 19. 그보다 낮으면 중단, 높으면 경고 후 진행 |
 | pip 패키지 | 없음 |
 
-> **RHEL / Rocky 8**: 기본 `python3` 는 3.6 이라 실행되지 않습니다 (`SyntaxError: future feature annotations is not defined`).
-> `dnf install python39` 처럼 더 높은 버전을 설치하고 `python3.9 pgtune.py ...` 로 실행하세요. Rocky 9 는 그대로 됩니다.
+> 1.5.0 이하는 Python 3.7 이상이 필요합니다. Rocky 8 에서 `SyntaxError: future feature annotations is not defined` 가 나오면 예전 버전입니다.
 
 `psql` 은 대상 DB 와 같거나 높은 버전을 권장합니다.
 
@@ -542,7 +541,7 @@ python3 pgtune.py --rules rules.json health --dsn "..."
 
 | 메시지 / 증상 | 원인과 조치 |
 |---|---|
-| `SyntaxError: future feature annotations is not defined` | Python 3.6 이하. 3.7 이상으로 실행 (Rocky 8 은 `python39` 설치) |
+| `SyntaxError: future feature annotations is not defined` | pgtune 1.5.0 이하를 Python 3.6 으로 실행함. 새 버전을 쓰거나 Python 3.7 이상으로 실행 |
 | `DB 접속 실패` / `cannot connect to the database` | 아래 psql 원문 확인. `Connection refused` 면 주소 / 포트 / `listen_addresses`, `no pg_hba.conf entry` 면 pg_hba.conf, `password authentication failed` 면 비밀번호 |
 | `psql 이 없음` / `psql not found` | PostgreSQL 클라이언트 설치 또는 `PATH` 에 추가 |
 | `pg_stat_statements 가 접속한 DB 에 없음` | 접속한 DB 에 `CREATE EXTENSION`. preload 등록과 재시작도 필요 |

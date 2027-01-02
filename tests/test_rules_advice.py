@@ -92,7 +92,7 @@ class RulesTest(unittest.TestCase):
 
     def test_cli(self):
         def run(*a, **env):
-            return subprocess.run([sys.executable, os.path.join(ROOT, "pgtune.py")] + list(a), capture_output=True, text=True, env=dict(os.environ, **env))
+            return subprocess.run([sys.executable, os.path.join(ROOT, "pgtune.py")] + list(a), stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", env=dict(os.environ, **env))
         good, bad = write({"format": 1, "version": "A", "thresholds": {"health.cache_hit": 0.5}}), write({"format": 2})
         self.assertIn("* health.cache_hit = 0.5 (기본 0.9)", run("rules", "--check", good).stdout)
         self.assertIn("version A", run("rules", PGTUNE_RULES=good).stdout)
@@ -154,7 +154,7 @@ class AdviceIntegrationTest(unittest.TestCase):
         pgexec.run_psql(DSN, f"DROP DATABASE IF EXISTS {DB};")
 
     def cli(self, *a):
-        return subprocess.run([sys.executable, os.path.join(ROOT, "pgtune.py")] + list(a), capture_output=True, text=True)
+        return subprocess.run([sys.executable, os.path.join(ROOT, "pgtune.py")] + list(a), stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8")
 
     def test_hint_advice(self):
         r = self.cli("hint", "--dsn", self.dsn, "--sql", Q, "--advice", "SEQ_SCAN(c)", "--format", "json")

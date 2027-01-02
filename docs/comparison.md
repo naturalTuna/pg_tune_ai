@@ -23,7 +23,7 @@ O 있음 / △ 일부 / `-` 없거나 문서에서 확인하지 못함
 | | pgtune | [Dexter](https://github.com/ankane/dexter) | [PoWA](https://powa.readthedocs.io/) | [pganalyze](https://pganalyze.com/) | [index_advisor](https://github.com/supabase/index_advisor) | [pgBadger](https://github.com/darold/pgbadger) |
 |---|---|---|---|---|---|---|
 | 형태 | 명령줄 | 명령줄 | 서버 확장 + 웹 | 유료 서비스 (자체 설치판 있음) | 서버 확장 (SQL 함수) | 로그 분석기 → HTML |
-| 필요한 것 | Python 3.7+, psql | Ruby gem (Docker, Homebrew), hypopg | pg_stat_statements, 수집용 저장소, 웹 | 수집 에이전트 | hypopg | Perl |
+| 필요한 것 | Python 3.6+, psql | Ruby gem (Docker, Homebrew), hypopg | pg_stat_statements, 수집용 저장소, 웹 | 수집 에이전트 | hypopg | Perl |
 | 인덱스 추천 | O | O | O (pg_qualstats 필요, 재시작) | O | O | - |
 | 가상 인덱스로 검증 | O | O | O (hypopg) | O (자체 방식) | O | - |
 | 여러 쿼리를 묶어서 추천 | O | O | - | O | - (쿼리 한 건) | - |

@@ -174,7 +174,7 @@ class FieldIntegrationTest(unittest.TestCase):
         pgexec.run_psql(DSN, f"DROP DATABASE IF EXISTS {DB};")
 
     def cli(self, *args, rc=0):
-        out = subprocess.run([sys.executable, os.path.join(ROOT, "pgtune.py")] + list(args), capture_output=True, text=True)
+        out = subprocess.run([sys.executable, os.path.join(ROOT, "pgtune.py")] + list(args), stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8")
         self.assertEqual(out.returncode, rc, out.stderr)
         return out.stdout
 

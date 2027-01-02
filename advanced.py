@@ -10,7 +10,6 @@ advanced.py  —  B-tree 로 풀기 어려운 경우: BRIN 대안, GIN / GiST / 
   파티셔닝   효과를 미리 계산할 방법이 없다. 근거가 되는 숫자를 보여주고 판단은 사람이 한다
 """
 
-from __future__ import annotations
 import json
 import re
 
@@ -78,7 +77,7 @@ _TEXT = ("text", "character varying", "character", "citext")
 WRITE_NOTE = "GIN 은 쓰기가 B-tree 보다 무거우므로 쓰기가 많은 테이블이면 적용 뒤 INSERT 시간도 확인할 것"
 
 
-def classify(part: str, alias: str | None, columns: dict) -> dict | None:
+def classify(part: str, alias: "str | None", columns: dict) -> "dict | None":
     """조건 하나 → {key, method, opclass, extension, message} 또는 None."""
     m = _OP.match(part)
     if not m:

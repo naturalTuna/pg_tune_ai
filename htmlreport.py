@@ -11,7 +11,6 @@ htmlreport.py  —  JSON 결과를 제출용 HTML 파일 하나로
   - DB 에 접속하지 않는다
 """
 
-from __future__ import annotations
 import json
 import os
 from datetime import datetime
@@ -118,7 +117,7 @@ dur, size = workload._dur, workload._size
 # ---------------------------------------------------------------------------
 # 명령별 본문
 # ---------------------------------------------------------------------------
-def special(xs: list | None) -> H:
+def special(xs: "list | None") -> H:
     if not xs:
         return H("")
     return join(tag("h3", "특수 인덱스 후보"), table(["인덱스", "설명", "관련 쿼리"], [

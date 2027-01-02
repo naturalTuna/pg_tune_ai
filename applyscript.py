@@ -9,7 +9,6 @@ applyscript.py  —  workload 결과를 적용용 / 되돌리기용 SQL 파일�
   인덱스 이름을 미리 정해 두므로 되돌리기 스크립트가 정확히 그 인덱스만 지운다.
 """
 
-from __future__ import annotations
 import hashlib
 import os
 import re
@@ -31,7 +30,7 @@ def index_name(x: dict) -> str:
     return base + tail + "_ptidx"
 
 
-def build(r: dict, pick: list | None = None, with_cleanup: bool = False) -> tuple:
+def build(r: dict, pick: "list | None" = None, with_cleanup: bool = False) -> tuple:
     """(적용 SQL, 되돌리기 SQL)"""
     known = {x["priority"] for x in r["indexes"]}
     if pick and set(pick) - known:
@@ -83,7 +82,7 @@ def build(r: dict, pick: list | None = None, with_cleanup: bool = False) -> tupl
     return "\n".join(up), "\n".join(down) + "\n"
 
 
-def write(path: str, out: str, pick: list | None, with_cleanup: bool, force: bool) -> tuple:
+def write(path: str, out: str, pick: "list | None", with_cleanup: bool, force: bool) -> tuple:
     up, down = build(effect.load(path), pick, with_cleanup)
     stem = out[:-4] if out.lower().endswith(".sql") else out
     files = (stem + ".sql", stem + "_rollback.sql")

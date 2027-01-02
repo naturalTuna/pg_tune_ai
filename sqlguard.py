@@ -17,7 +17,6 @@ psql 은 ';' 뒤의 문장도 전부 실행하므로, 끼워 넣기 전에 반�
   mask_dsn(dsn)           로그용 비밀번호 마스킹
 """
 
-from __future__ import annotations
 import re
 import lang
 

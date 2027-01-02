@@ -15,9 +15,8 @@ hint_verifier.py  —  실행계획 대안 / 설정 실험 (pg_hint_plan, SET)
     LOAD 는 superuser 권한이 필요하다 (튜닝 실행 계정을 postgres 로).
 """
 
-from __future__ import annotations
 import json
-from dataclasses import dataclass, asdict, field
+from compat import dataclass, asdict, field
 from typing import Optional
 
 import lang

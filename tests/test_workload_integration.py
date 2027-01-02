@@ -220,7 +220,7 @@ class WorkloadTest(unittest.TestCase):
     def test_cli(self):
         for fmt in ("text", "json"):
             out = subprocess.run([sys.executable, os.path.join(ROOT, "pgtune.py"), "workload", "--dsn", self.dsn,
-                                  "--min-calls", "2", "--no-log", "--format", fmt], capture_output=True, text=True)
+                                  "--min-calls", "2", "--no-log", "--format", fmt], stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8")
             self.assertEqual(out.returncode, 0, out.stderr)
             self.assertIn("추천 인덱스" if fmt == "text" else '"schema_version": 1', out.stdout)
 

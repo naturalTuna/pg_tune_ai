@@ -168,7 +168,7 @@ class RewriteIntegrationTest(unittest.TestCase):
         pgexec.run_psql(DSN, f"DROP DATABASE IF EXISTS {DB};")
 
     def cli(self, *args):
-        out = subprocess.run([sys.executable, os.path.join(ROOT, "pgtune.py")] + list(args), capture_output=True, text=True)
+        out = subprocess.run([sys.executable, os.path.join(ROOT, "pgtune.py")] + list(args), stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8")
         self.assertEqual(out.returncode, 0, out.stderr)
         return out.stdout
 
@@ -216,7 +216,7 @@ class RewriteIntegrationTest(unittest.TestCase):
 
         def psql(path):
             clean, env = pgexec._env(self.dsn)
-            return subprocess.run(["psql", "-X", "-d", clean, "-f", path], capture_output=True, text=True, env=env)
+            return subprocess.run(["psql", "-X", "-d", clean, "-f", path], stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", env=env)
         count = "SELECT count(*) FILTER (WHERE indisvalid) FROM pg_index WHERE indexrelid::regclass::text LIKE '%ptidx';"
         r = psql(out)
         self.assertEqual(r.returncode, 0, r.stderr)

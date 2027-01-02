@@ -15,7 +15,6 @@ advice.py  —  PG19 의 pg_plan_advice (contrib 기본 포함) 로 실행계획
   from_plan() 은 실행계획을 advice 로 옮긴다 → 업그레이드로 계획이 나빠졌을 때 예전 계획을 되살리는 데 쓴다.
 """
 
-from __future__ import annotations
 import re
 
 import lang

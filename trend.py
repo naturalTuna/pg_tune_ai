@@ -12,13 +12,13 @@ trend.py  —  기간별 비교
   누적값끼리 빼서 구간의 값을 구한다. 그 사이 통계가 초기화되면 초기화 뒤의 값만 쓰고 그렇다고 알린다.
 """
 
-from __future__ import annotations
 import glob
 import json
 import os
 from datetime import datetime, timezone
 
 import lang
+from compat import from_iso
 import effect
 import pgexec
 import sqlguard
@@ -31,7 +31,7 @@ MIN_MS = 1000.0                      # 구간 합계가 1초도 안 되는 쿼�
 MIN_CALLS = 5
 
 
-def capture(dsn: str, db: str | None = None) -> dict:
+def capture(dsn: str, db: "str | None" = None) -> dict:
     info = workload.server_info(dsn)
     target = db or info["db"]
     tdsn = workload.db_dsn(dsn, target) if target != info["db"] else dsn
@@ -71,7 +71,7 @@ def _ours(sql: str) -> bool:
 
 def save(data: dict, directory: str) -> str:
     os.makedirs(directory, mode=0o700, exist_ok=True)
-    stamp = datetime.fromisoformat(data["at"]).strftime("%Y%m%dT%H%M%SZ")
+    stamp = from_iso(data["at"]).strftime("%Y%m%dT%H%M%SZ")
     path = os.path.join(directory, f"capture_{data['database'].replace(os.sep, '_')}_{stamp}.json")
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -89,7 +89,7 @@ def load(path: str) -> dict:
     return d
 
 
-def pick(directory: str, db: str | None = None) -> list:
+def pick(directory: str, db: "str | None" = None) -> list:
     """디렉토리에서 최근 세 개. DB 가 섞여 있으면 --db 필요."""
     docs = []
     for p in sorted(glob.glob(os.path.join(directory, "capture_*.json"))):
@@ -105,7 +105,7 @@ def pick(directory: str, db: str | None = None) -> list:
 
 
 def _hours(a: dict, b: dict) -> float:
-    return max((datetime.fromisoformat(b["at"]) - datetime.fromisoformat(a["at"])).total_seconds() / 3600, 1e-6)
+    return max((from_iso(b["at"]) - from_iso(a["at"])).total_seconds() / 3600, 1e-6)
 
 
 def interval(a: dict, b: dict) -> tuple:
@@ -174,7 +174,7 @@ KINDS = {"slower": "느려짐", "new": "새 쿼리", "more_calls": "호출 급�
 
 
 def _rate(ms: float, a: str, b: str) -> float:
-    return ms / max((datetime.fromisoformat(b) - datetime.fromisoformat(a)).total_seconds() / 3600, 1e-6)
+    return ms / max((from_iso(b) - from_iso(a)).total_seconds() / 3600, 1e-6)
 
 
 def format_report(r: dict) -> str:

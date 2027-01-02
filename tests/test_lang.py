@@ -24,7 +24,7 @@ def run(*args, **env):
     e = {k: v for k, v in os.environ.items()
          if k not in ("LANG", "LC_ALL", "LC_CTYPE", "PGTUNE_LANG", "PYTHONUTF8", "PYTHONIOENCODING")}
     e.update(env)
-    return subprocess.run([sys.executable, os.path.join(ROOT, "pgtune.py")] + list(args), env=e,
+    return subprocess.run([sys.executable, os.path.join(ROOT, "pgtune.py")] + [a.encode("utf-8") for a in args], env=e,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
 

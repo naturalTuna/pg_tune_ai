@@ -13,7 +13,6 @@ nodes.py  —  HA 전체 노드의 인덱스 사용 횟수를 합친다
   - 접속해 본 노드 수가 복제 연결 수보다 적으면 complete = False → 삭제 판단을 미룬다
 """
 
-from __future__ import annotations
 import json
 import re
 
@@ -50,7 +49,7 @@ def _read(dsn: str) -> dict:
     return json.loads(pgexec.run_psql(dsn, NODE_Q))
 
 
-def collect(dsn: str, others: list | None = None) -> dict:
+def collect(dsn: str, others: "list | None" = None) -> dict:
     """{nodes: [{node, standby, stats_since}], scans: {index oid: 합계}, by_node: {oid: {node: n}}, missing, complete}
 
     complete: 이 클러스터의 모든 노드를 봤다고 할 수 있는지. 스탠바이가 없는 단일 서버도 True."""

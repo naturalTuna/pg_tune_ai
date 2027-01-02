@@ -112,7 +112,7 @@ SELECT pg_stat_statements_reset();""")
 
     @staticmethod
     def cli(*args, rc=0):
-        p = subprocess.run([sys.executable, os.path.join(ROOT, "pgtune.py"), *args], capture_output=True, text=True)
+        p = subprocess.run([sys.executable, os.path.join(ROOT, "pgtune.py"), *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8")
         if p.returncode != rc:
             raise AssertionError(p.stdout + p.stderr)
         return p.stdout + p.stderr

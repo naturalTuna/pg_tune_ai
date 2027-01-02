@@ -13,10 +13,9 @@ analyzer.py  —  쿼리 진단 엔진 (EXPLAIN 플랜 규칙 분석)
   외부 의존성 없음 (python3 표준 라이브러리 + psql).
 """
 
-from __future__ import annotations
 import json
 import re
-from dataclasses import dataclass, asdict, field
+from compat import dataclass, asdict, field
 from typing import Iterator, Optional
 
 import lang

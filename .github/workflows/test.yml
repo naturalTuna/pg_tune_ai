@@ -49,6 +49,37 @@ jobs:
           # hypopg / DSN 문제로 건너뛴 테스트가 있으면 통과로 치지 않음
           ! grep -E '\.\.\. skipped' "$RUNNER_TEMP/test.log"
         shell: bash
+  el8:
+    name: Rocky 8 / Python 3.6
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    container: rockylinux/rockylinux:8
+    env:
+      PGTUNE_TEST_DSN: "host=127.0.0.1 port=5518 user=postgres dbname=postgres"
+      PGTUNE_TEST_STANDBY: "host=127.0.0.1 port=5519 user=postgres dbname=postgres"
+    steps:
+      - uses: actions/checkout@v6
+      - name: 기본 python3 + PostgreSQL 18 + hypopg 설치
+        run: |
+          dnf -qy install python3 https://download.postgresql.org/pub/repos/yum/reporpms/EL-8-x86_64/pgdg-redhat-repo-latest.noarch.rpm
+          dnf -qy module disable postgresql
+          dnf -qy install postgresql18-server postgresql18-contrib hypopg_18
+          python3 --version | grep -F 'Python 3.6.'
+      - name: PostgreSQL 시작 (프라이머리 + 스탠바이)
+        run: |
+          su postgres -c '
+            set -e; cd /tmp; B=/usr/pgsql-18/bin
+            $B/initdb -D /tmp/pri -A trust -E UTF8 --locale=C.UTF-8 >/dev/null
+            echo "shared_preload_libraries = pg_stat_statements" >> /tmp/pri/postgresql.conf
+            $B/pg_ctl -D /tmp/pri -w -l /tmp/pri.log -o "-p 5518 -k /tmp" start
+            $B/pg_basebackup -h 127.0.0.1 -p 5518 -D /tmp/sby -R -X stream -c fast
+            $B/pg_ctl -D /tmp/sby -w -l /tmp/sby.log -o "-p 5519 -k /tmp" start'
+      - name: 단위 + 통합 테스트
+        run: |
+          export PATH=/usr/pgsql-18/bin:$PATH
+          python3 -m unittest discover -s tests -v 2>&1 | tee /tmp/test.log
+          ! grep -E '\.\.\. skipped' /tmp/test.log
+        shell: bash
   package:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
